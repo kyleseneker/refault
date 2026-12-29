@@ -1,0 +1,76 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/tools/clientcmd"
+
+	"github.com/kyleseneker/inseam/internal/agent"
+	"github.com/kyleseneker/inseam/internal/kube"
+)
+
+func runAgent(ctx context.Context, args []string, _, stderr io.Writer) error {
+	fs := flag.NewFlagSet("inseam agent", flag.ContinueOnError)
+	m, tick := meterFlags(fs)
+	o := kube.Options{}
+	fs.StringVar(&o.Node, "node", os.Getenv("NODE_NAME"), "name of this node (default $NODE_NAME)")
+	fs.StringVar(&o.Selector, "selector", "inseam/measure=true", "label selector of the pods to measure")
+	fs.StringVar(&o.Root, "cgroup-root", "/sys/fs/cgroup", "where the node's cgroup hierarchy is mounted")
+	every := fs.Duration("every", time.Hour, "time between two measurements of a container")
+	parallel := fs.Int("parallel", 4, "containers under measurement at once")
+	pressure := fs.Float64("max-node-pressure", 0.10, "share of time that tasks on the node may stall for memory before measurements stop")
+	listen := fs.String("listen", ":9743", "address for /metrics and /healthz")
+	kubeconfig := fs.String("kubeconfig", "", "path to a kubeconfig, for use outside a cluster")
+	if err := parse(fs, args, stderr, 0); err != nil {
+		return err
+	}
+	if o.Node == "" {
+		return errors.New("set -node or NODE_NAME to the name of this node")
+	}
+	if *parallel < 1 {
+		return errors.New("-parallel must be at least 1")
+	}
+	rest, err := clientcmd.BuildConfigFromFlags("", *kubeconfig)
+	if err != nil {
+		return err
+	}
+	client, err := kubernetes.NewForConfig(rest)
+	if err != nil {
+		return err
+	}
+	l, err := net.Listen("tcp", *listen)
+	if err != nil {
+		return err
+	}
+
+	log := slog.New(slog.NewJSONHandler(stderr, nil))
+	a := agent.New(agent.Config{Meter: *m, Tick: *tick, Every: *every, Parallel: *parallel, MaxPressure: *pressure}, log)
+	server := serve(l, a)
+	log.Info("started", "node", o.Node, "selector", o.Selector, "listen", l.Addr().String(), "horizon", m.Horizon)
+	kube.Watch(ctx, client, o, func(t []agent.Target) { a.Sync(ctx, t) })
+	a.Wait()
+	return server.Close()
+}
+
+// serve answers on l until the returned server is closed.
+func serve(l net.Listener, c prometheus.Collector) *http.Server {
+	registry := prometheus.NewRegistry()
+	registry.MustRegister(c)
+	mux := http.NewServeMux()
+	mux.Handle("GET /metrics", promhttp.HandlerFor(registry, promhttp.HandlerOpts{}))
+	mux.HandleFunc("GET /healthz", func(http.ResponseWriter, *http.Request) {})
+	s := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	go func() { _ = s.Serve(l) }()
+	return s
+}

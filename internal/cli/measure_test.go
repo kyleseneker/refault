@@ -1,0 +1,94 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kyleseneker/inseam/internal/meter"
+)
+
+// cgroupDir returns files that look like a cgroup with heap and no cache to speak of, which settles without a round.
+func cgroupDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"memory.current": "104857600\n", "memory.stat": "file 1048576\ninactive_file 1048576\n", "memory.reclaim": "",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func TestMeasure(t *testing.T) {
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	fast := []string{"-horizon", "20ms", "-tick", "5ms"}
+	tests := []struct {
+		name string
+		ctx  context.Context
+		args []string
+		want string
+		err  string
+	}{
+		{name: "text", args: append(fast, cgroupDir(t)), want: "need: 100 MiB\n      99 MiB heap"},
+		{name: "json", args: append(fast, "-json", cgroupDir(t)), want: `{"result":"settled","need":104857600,"fixed":103809024,"cache":1048576,`},
+		{name: "interrupted", ctx: cancelled, args: []string{cgroupDir(t)}, err: "context canceled"},
+		{name: "no directory", err: "usage"},
+		{name: "not a cgroup", args: []string{t.TempDir()}, err: "not a cgroup"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.ctx == nil {
+				tt.ctx = t.Context()
+			}
+			var stdout, stderr bytes.Buffer
+			err := measure(tt.ctx, tt.args, &stdout, &stderr)
+			if (err == nil) != (tt.err == "") || err != nil && !strings.Contains(err.Error(), tt.err) {
+				t.Errorf("error = %v, want %q", err, tt.err)
+			}
+			if !strings.HasPrefix(stdout.String(), tt.want) {
+				t.Errorf("printed %q, want %q", &stdout, tt.want)
+			}
+		})
+	}
+}
+
+func TestPrint(t *testing.T) {
+	const m = 1 << 20
+	r := report{Result: meter.Settled, Need: 154 * m, Fixed: 54 * m, Cache: 100 * m, Usage: 354 * m, WorkingSet: 53 * m, Returned: 56 * m}
+	untested, constrained := r, r
+	untested.Slack = 20 * m
+	constrained.Result = meter.Constrained
+	const rest = `      54 MiB heap and other fixed memory
+     100 MiB cache used within 1m0s
+before: 354 MiB in use, working set 53 MiB
+cost: 56 MiB read back after eviction
+`
+	tests := []struct {
+		name string
+		r    report
+		want string
+	}{
+		{name: "settled", r: r, want: "need: 154 MiB\n" + rest},
+		{name: "partly untested", r: untested, want: "need: 154 MiB (up to 20 MiB of it untested; a larger -burst tests it)\n" + rest},
+		{name: "constrained", r: constrained, want: "need: more than the 154 MiB in use; it is already short of memory\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got bytes.Buffer
+			if err := tt.r.print(&got, &meter.Config{Horizon: time.Minute}); err != nil {
+				t.Fatal(err)
+			}
+			if got.String() != tt.want {
+				t.Errorf("printed\n%s\nwant\n%s", &got, tt.want)
+			}
+		})
+	}
+}
