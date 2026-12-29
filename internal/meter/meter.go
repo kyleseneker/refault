@@ -1,0 +1,323 @@
+// Package meter finds how much page cache a cgroup needs by evicting a little and counting what comes back.
+//
+// A measurement is a series of rounds. Each evicts a share of the cache, waits one horizon, and compares how much was
+// read back with how much the cache shrank. Cold cache does not come back, so rounds continue. Once most of what is
+// evicted returns, the cache that remains is what the cgroup uses within a horizon, and the meter settles.
+package meter
+
+import (
+	"context"
+	"slices"
+	"time"
+
+	"github.com/kyleseneker/inseam/internal/cgroup"
+)
+
+// Config sets how a measurement trades speed for disturbance.
+type Config struct {
+	// Horizon is how long memory may sit unused before it counts as not needed.
+	Horizon time.Duration
+	// FirstStep, MinStep and MaxStep are the share of the cache that a round evicts.
+	FirstStep, MinStep, MaxStep float64
+	// Returned is the share of a round's eviction that has to come back for the round to count as a bounce.
+	Returned float64
+	// Confirm is the number of bounces in a row that settle the measurement.
+	Confirm int
+	// MaxRounds ends a measurement that does not settle.
+	MaxRounds int
+	// StallBudget is the extra share of time that tasks may wait for memory or IO before a round stops evicting.
+	StallBudget float64
+	// Burst is the most hot cache, in bytes, that a round may evict at once to reach what the kernel evicts last.
+	Burst uint64
+}
+
+// DefaultConfig measures memory unused for a minute.
+func DefaultConfig() Config {
+	return Config{
+		Horizon: time.Minute, FirstStep: 0.10, MinStep: 0.05, MaxStep: 0.25,
+		Returned: 0.5, Confirm: 3, MaxRounds: 30, StallBudget: 0.05, Burst: 128 << 20,
+	}
+}
+
+const (
+	minCache = 4 << 20 // less cache than this is not worth a measurement
+	minEvict = 1 << 20
+	// evictPart is the part of a horizon over which a round evicts: a quarter.
+	evictPart = 4
+	// constrainedShare is the share of its cache that a cgroup re-reads per horizon, undisturbed, when it is short of memory.
+	constrainedShare = 0.10
+	// hiddenShare is the share of the cache that may go untested without casting doubt on the result.
+	hiddenShare = 0.10
+	// readahead is how much file data the kernel usually reads for one major fault.
+	readahead = 128 << 10
+	// recentRounds is how far back an unsettled measurement looks for the largest cache.
+	recentRounds = 10
+)
+
+// Phase is where a measurement stands.
+type Phase string
+
+// A measurement starts in Baseline, alternates between Evict and Watch, and ends in one of the other three.
+const (
+	Baseline    Phase = "baseline"
+	Evict       Phase = "evict"
+	Watch       Phase = "watch"
+	Settled     Phase = "settled"
+	Unsettled   Phase = "unsettled"   // use kept changing: the need is the most cache held in recent rounds
+	Constrained Phase = "constrained" // already short of memory before any eviction: the need is above the current use
+)
+
+// Done reports whether the measurement has ended.
+func (p Phase) Done() bool { return p == Settled || p == Unsettled || p == Constrained }
+
+// Status is the progress of a measurement and, once it is done, its result.
+type Status struct {
+	Phase    Phase
+	Rounds   int
+	Evicted  uint64    // bytes taken from the cgroup over the measurement
+	Returned uint64    // bytes the cgroup read back
+	Cache    uint64    // bytes of cache needed, once done
+	Slack    uint64    // bytes of Cache that were never offered for eviction: the need may be lower by up to this
+	Finished time.Time // when it ended
+}
+
+// Need is the memory the cgroup needs given a current sample. It holds only for a finished measurement.
+func (s Status) Need(now cgroup.Sample) uint64 {
+	if s.Phase == Constrained {
+		return now.Current
+	}
+	return now.Fixed() + min(s.Cache, now.Cache())
+}
+
+// Meter is one measurement. It does no IO: Step takes a sample and says how much to reclaim.
+type Meter struct {
+	cfg    Config
+	status Status
+
+	last  cgroup.Sample
+	mark  cgroup.Sample // start of the current phase
+	round cgroup.Sample // start of the current round
+
+	step      float64  // share of the cache to evict per round
+	target    uint64   // bytes to evict this round
+	asked     uint64   // bytes asked for this round
+	digging   bool     // this round is a burst
+	overspent bool     // this round went over the stall budget
+	bounces   int      // bounces in a row
+	mapped    bool     // mapped data was among what returned since the last round that was not a bounce
+	dug       bool     // a burst has found nothing cold
+	held      []uint64 // cache at the end of each round
+
+	inflow float64 // bytes per second of cache that is new, not read back
+	reread float64 // bytes per second read back before the first eviction
+	stall  float64 // share of time stalled before the first eviction
+}
+
+// New starts a measurement.
+func New(cfg Config) *Meter {
+	return &Meter{cfg: cfg, step: cfg.FirstStep, status: Status{Phase: Baseline}}
+}
+
+// Status returns the progress so far.
+func (m *Meter) Status() Status { return m.status }
+
+// Step advances the measurement and returns the number of bytes to reclaim now.
+func (m *Meter) Step(s cgroup.Sample) uint64 {
+	if m.last.Time.IsZero() {
+		m.mark, m.last = s, s
+	}
+	defer func() { m.last = s }()
+
+	switch waited := s.Time.Sub(m.mark.Time) >= m.cfg.Horizon; {
+	case m.status.Phase == Evict:
+		return m.evict(s)
+	case m.status.Phase == Baseline && waited:
+		m.baseline(s)
+	case m.status.Phase == Watch && waited:
+		m.judge(s)
+	}
+	return 0
+}
+
+// baseline ends the wait that shows how the cgroup behaves undisturbed.
+func (m *Meter) baseline(s cgroup.Sample) {
+	elapsed := s.Time.Sub(m.mark.Time).Seconds()
+	reread := float64(s.Refaulted - m.mark.Refaulted)
+	m.reread = reread / elapsed
+	m.inflow = max(0, float64(s.Cache())-float64(m.mark.Cache())) / elapsed
+	m.stall = stallShare(m.mark, s)
+	switch {
+	case reread > minCache && reread > constrainedShare*float64(s.Cache()):
+		m.finish(Constrained, s)
+	case s.Cache() < minCache:
+		m.finish(Settled, s)
+	default:
+		m.begin(s)
+	}
+}
+
+func (m *Meter) begin(s cgroup.Sample) {
+	m.status.Phase = Evict
+	m.status.Rounds++
+	m.round, m.mark = s, s
+	m.asked, m.overspent, m.digging = 0, false, false
+	// A cgroup that streams new data through its cache refills it during the round. Evict that much on top.
+	cache := float64(s.Cache())
+	refill := min(m.inflow*(m.cfg.Horizon+m.cfg.Horizon/evictPart).Seconds(), m.cfg.MaxStep*cache)
+	m.target = min(max(uint64(m.step*cache+refill), minEvict), s.Cache())
+}
+
+// dig begins a round that evicts, at once, all the data that is not mapped and a step more.
+//
+// The multi-generational LRU evicts data used through read() before mapped data, however idle that is, and puts it back
+// behind the mapped data when it returns. Small steps go round in the hot data for ever and never reach the cold.
+func (m *Meter) dig(s cgroup.Sample) {
+	m.begin(s)
+	m.digging = true
+	m.target = min(front(s)+uint64(m.cfg.MaxStep*float64(s.Cache())), s.Cache())
+}
+
+// front is the cache that the kernel may evict before any mapped data.
+func front(s cgroup.Sample) uint64 { return s.Cache() - min(s.Mapped, s.Cache()) }
+
+// hidden is the mapped data that the bounces so far say nothing about, because none of it was evicted.
+func (m *Meter) hidden(s cgroup.Sample) uint64 {
+	if m.mapped || m.dug || s.Mapped < minCache || float64(s.Mapped) < hiddenShare*float64(s.Cache()) {
+		return 0
+	}
+	return min(s.Mapped, s.Cache())
+}
+
+// evict spreads the round's target over a part of the horizon, or evicts it at once when digging.
+func (m *Meter) evict(s cgroup.Sample) uint64 {
+	if s.Time.After(m.last.Time) && stallShare(m.last, s) > m.stall+m.cfg.StallBudget {
+		m.overspent = true
+		m.status.Phase, m.mark = Watch, s
+		return 0
+	}
+	progress := min(1, float64(s.Time.Sub(m.round.Time))/float64(m.cfg.Horizon/evictPart))
+	if m.digging || progress == 1 {
+		progress = 1
+		m.status.Phase, m.mark = Watch, s
+	}
+	due := uint64(progress*float64(m.target)) - m.asked
+	m.asked += due
+	return due
+}
+
+// judge ends a round one horizon after its last eviction.
+func (m *Meter) judge(s cgroup.Sample) {
+	elapsed := s.Time.Sub(m.round.Time).Seconds()
+	evicted := float64(s.Evicted - m.round.Evicted)
+	reread := float64(s.Refaulted - m.round.Refaulted)
+	shrunk := float64(m.round.Cache()) - float64(s.Cache())
+	returned := max(0, reread-m.reread*elapsed)
+	m.inflow = max(0, evicted-reread-shrunk) / elapsed
+	m.status.Evicted += uint64(evicted)
+	m.status.Returned += uint64(returned)
+	m.held = append(m.held, s.Cache())
+
+	// Judged by what the cache lost and not by the eviction counter, new data that passes through does not count.
+	share := 1.0 // when next to nothing can be evicted, all that is left is in use
+	if lost := shrunk + returned; lost > float64(m.asked)/10 {
+		share = min(1, returned/lost)
+	}
+	if m.digging && !m.overspent {
+		// The hot data in front returns by design. What matters is whether the step behind it did.
+		if m.dug = shrunk < m.cfg.Returned*m.cfg.MaxStep*float64(m.round.Cache()); !m.dug {
+			share = 0
+		}
+	}
+	if share >= m.cfg.Returned {
+		viaMapping := float64(s.MajorFaults-m.round.MajorFaults) * readahead
+		m.bounced(viaMapping >= returned/2)
+	} else {
+		m.progressed(share)
+	}
+	if m.overspent {
+		m.step = m.cfg.MinStep
+	}
+	m.next(s)
+}
+
+// bounced notes a round in which most of what was evicted returned, through a mapping or not.
+func (m *Meter) bounced(mapped bool) {
+	m.bounces++
+	m.mapped = m.mapped || mapped
+	m.step = max(m.step/2, m.cfg.MinStep)
+}
+
+// progressed notes a round that took cold cache from the cgroup, of which a small share returned.
+func (m *Meter) progressed(share float64) {
+	m.bounces, m.mapped = 0, false
+	if share < m.cfg.Returned/5 {
+		m.step = min(m.step*2, m.cfg.MaxStep)
+	}
+	if m.digging {
+		m.bounces = m.cfg.Confirm - 1 // the next bounce means the same, so dig again without waiting for more
+	}
+}
+
+// next begins another round or ends the measurement.
+func (m *Meter) next(s cgroup.Sample) {
+	last := m.status.Rounds >= m.cfg.MaxRounds
+	switch settled := m.bounces >= m.cfg.Confirm || s.Cache() < minCache; {
+	case settled && !last && m.hidden(s) > 0 && front(s) <= m.cfg.Burst:
+		m.dig(s)
+	case settled:
+		m.finish(Settled, s)
+	case last:
+		m.finish(Unsettled, s)
+		m.status.Cache = slices.Max(m.held[max(0, len(m.held)-recentRounds):])
+	default:
+		m.begin(s)
+	}
+}
+
+func (m *Meter) finish(p Phase, s cgroup.Sample) {
+	m.status.Phase, m.status.Cache, m.status.Finished = p, s.Cache(), s.Time
+	if p == Settled {
+		m.status.Slack = m.hidden(s)
+	}
+}
+
+// stallShare is the share of the time from a to b that tasks spent waiting for memory or IO, whichever was more.
+func stallShare(a, b cgroup.Sample) float64 {
+	return float64(max(b.MemStall-a.MemStall, b.IOStall-a.IOStall)) / float64(b.Time.Sub(a.Time))
+}
+
+// Group is the cgroup under measurement.
+type Group interface {
+	Read() (cgroup.Sample, error)
+	Reclaim(bytes uint64) error
+}
+
+// Run measures g to the end. It samples it every tick and reports each step to progress, which may be nil.
+func Run(ctx context.Context, g Group, cfg Config, tick time.Duration, progress func(cgroup.Sample, Status)) (Status, error) {
+	m := New(cfg)
+	t := time.NewTicker(tick)
+	defer t.Stop()
+	for {
+		s, err := g.Read()
+		if err != nil {
+			return m.Status(), err
+		}
+		n := m.Step(s)
+		if progress != nil {
+			progress(s, m.Status())
+		}
+		if m.Status().Phase.Done() {
+			return m.Status(), nil
+		}
+		if n > 0 {
+			if err := g.Reclaim(n); err != nil {
+				return m.Status(), err
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return m.Status(), context.Cause(ctx)
+		case <-t.C:
+		}
+	}
+}

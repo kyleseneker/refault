@@ -1,0 +1,278 @@
+package meter
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/kyleseneker/inseam/internal/cgroup"
+)
+
+const (
+	mib = 1 << 20
+	s   = time.Second
+)
+
+// chunk is a mebibyte of file data that is used once every period, or never again when period is zero.
+type chunk struct {
+	period   time.Duration
+	mapped   bool
+	resident bool
+	used     time.Time
+}
+
+// sim is a cgroup whose kernel evicts chunks in the order that victim prefers.
+type sim struct {
+	now      time.Time
+	heap     uint64
+	chunks   []*chunk
+	victim   func(a, b *chunk) int
+	limit    int           // most chunks resident at once; zero for no limit
+	perFault time.Duration // IO stall per chunk read back
+	inflow   int           // new chunks per second, used once
+	slab     uint64        // reclaimable kernel caches, which nothing evicts here
+	count    cgroup.Sample // the counters
+}
+
+func oldest(a, b *chunk) int { return a.used.Compare(b.used) }
+
+// mappedLast is the multi-generational LRU: data used through read() goes before mapped data, however idle that is.
+func mappedLast(a, b *chunk) int {
+	switch {
+	case a.mapped == b.mapped:
+		return oldest(a, b)
+	case a.mapped:
+		return 1
+	}
+	return -1
+}
+
+func newSim(sizes map[time.Duration]int) *sim {
+	k := &sim{now: time.Unix(1000, 0), heap: 50 * mib, victim: oldest}
+	for period, n := range sizes {
+		for i := range n {
+			used := k.now.Add(-time.Duration(i) * time.Millisecond)
+			k.chunks = append(k.chunks, &chunk{period: period, resident: true, used: used})
+		}
+	}
+	return k
+}
+
+func (k *sim) resident() []*chunk {
+	return slices.DeleteFunc(slices.Clone(k.chunks), func(c *chunk) bool { return !c.resident })
+}
+
+func (k *sim) evict(n int) {
+	r := k.resident()
+	slices.SortStableFunc(r, k.victim)
+	for _, c := range r[:min(n, len(r))] {
+		c.resident = false
+		k.count.Evicted += mib
+	}
+}
+
+func (k *sim) advance(d time.Duration) {
+	k.now = k.now.Add(d)
+	for range int(float64(k.inflow) * d.Seconds()) {
+		k.chunks = append(k.chunks, &chunk{resident: true, used: k.now})
+	}
+	for _, c := range k.chunks {
+		if c.period == 0 || k.now.Sub(c.used) < c.period {
+			continue
+		}
+		c.used = k.now
+		if !c.resident {
+			c.resident = true
+			k.count.Refaulted += mib
+			k.count.IOStall += k.perFault
+			if c.mapped {
+				k.count.MajorFaults += mib / readahead
+			}
+		}
+	}
+	if k.limit > 0 {
+		k.evict(len(k.resident()) - min(k.limit, len(k.resident())))
+	}
+}
+
+func (k *sim) sample() cgroup.Sample {
+	now := k.count
+	now.Time, now.SlabReclaimable = k.now, k.slab
+	for _, c := range k.resident() {
+		now.File += mib
+		if c.mapped {
+			now.Mapped += mib
+		}
+	}
+	now.Current = now.File + k.heap + k.slab
+	return now
+}
+
+func TestStep(t *testing.T) {
+	mapped := func(used func(*chunk) bool) func(*sim, *Config) {
+		return func(k *sim, _ *Config) {
+			k.victim = mappedLast
+			for _, c := range k.chunks {
+				c.mapped = used(c)
+			}
+		}
+	}
+	idle := func(c *chunk) bool { return c.period == 0 }
+	tests := []struct {
+		name     string
+		sizes    map[time.Duration]int // MiB used once every period
+		setup    func(*sim, *Config)
+		want     Phase
+		lo, hi   uint64 // MiB of cache
+		slack    uint64 // MiB
+		returned uint64 // most MiB that the measurement may cost
+	}{
+		{name: "hot, warm and cold", sizes: map[time.Duration]int{s: 100, 20 * s: 100, 0: 400},
+			want: Settled, lo: 195, hi: 220, returned: 200},
+		{name: "nothing cold", sizes: map[time.Duration]int{s: 200, 30 * s: 100},
+			want: Settled, lo: 300, hi: 300, returned: 100},
+		{name: "nothing used", sizes: map[time.Duration]int{0: 400}, want: Settled, hi: 5},
+		{name: "no cache", want: Settled},
+		{name: "new data streams through", sizes: map[time.Duration]int{s: 200, 0: 300},
+			setup: func(k *sim, _ *Config) { k.inflow = 1 },
+			want:  Settled, lo: 195, hi: 320, returned: 200},
+		{name: "a job slower than the horizon", sizes: map[time.Duration]int{s: 100, 600 * s: 300},
+			want: Unsettled, lo: 300, hi: 400, returned: 2000},
+		{name: "already short of memory", sizes: map[time.Duration]int{5 * s: 300},
+			setup: func(k *sim, _ *Config) { k.limit = 200 },
+			want:  Constrained, lo: 200, hi: 200},
+		{name: "kernel caches that do not shrink", sizes: map[time.Duration]int{0: 0},
+			setup: func(k *sim, _ *Config) { k.slab = 100 * mib },
+			want:  Settled, lo: 100, hi: 100},
+		{name: "reading back is slow", sizes: map[time.Duration]int{s: 200},
+			setup: func(k *sim, _ *Config) { k.perFault = 200 * time.Millisecond },
+			want:  Settled, lo: 200, hi: 200, returned: 100},
+		{name: "cold data behind hot data", sizes: map[time.Duration]int{s: 100, 0: 200}, setup: mapped(idle),
+			want: Settled, lo: 100, hi: 120, returned: 600},
+		{name: "cold data behind more hot data than the burst", sizes: map[time.Duration]int{s: 100, 0: 200},
+			setup: func(k *sim, c *Config) { mapped(idle)(k, c); c.Burst = 50 * mib },
+			want:  Settled, lo: 300, hi: 300, slack: 200, returned: 100},
+		{name: "everything mapped", sizes: map[time.Duration]int{s: 100, 0: 200}, setup: mapped(func(*chunk) bool { return true }),
+			want: Settled, lo: 100, hi: 120, returned: 100},
+		{name: "hot data behind hot data", sizes: map[time.Duration]int{s: 100, 2 * s: 100},
+			setup: mapped(func(c *chunk) bool { return c.period == 2*s }),
+			want:  Settled, lo: 200, hi: 200, returned: 250},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			k, cfg := newSim(tt.sizes), DefaultConfig()
+			if tt.setup != nil {
+				tt.setup(k, &cfg)
+			}
+			m := New(cfg)
+			for asked := uint64(0); !m.Status().Phase.Done(); asked %= mib {
+				if k.now.Sub(time.Unix(1000, 0)) > 2*time.Hour {
+					t.Fatalf("no result after two hours: %+v", m.Status())
+				}
+				asked += m.Step(k.sample())
+				k.evict(int(asked / mib))
+				k.advance(s)
+			}
+			got := m.Status()
+			if got.Phase != tt.want {
+				t.Fatalf("phase = %s, want %s", got.Phase, tt.want)
+			}
+			if got.Cache < tt.lo*mib || got.Cache > tt.hi*mib {
+				t.Errorf("cache = %d MiB, want %d to %d (%d rounds)", got.Cache/mib, tt.lo, tt.hi, got.Rounds)
+			}
+			if got.Slack != tt.slack*mib {
+				t.Errorf("slack = %d MiB, want %d", got.Slack/mib, tt.slack)
+			}
+			if got.Returned > tt.returned*mib {
+				t.Errorf("cost %d MiB of re-reading, want at most %d", got.Returned/mib, tt.returned)
+			}
+		})
+	}
+}
+
+func TestNeed(t *testing.T) {
+	now := cgroup.Sample{Current: 900 * mib, File: 400 * mib}
+	tests := []struct {
+		name   string
+		status Status
+		now    cgroup.Sample
+		want   uint64 // MiB
+	}{
+		{name: "heap now and cache as measured", status: Status{Phase: Settled, Cache: 100 * mib}, now: now, want: 600},
+		{name: "no more cache than there is", status: Status{Phase: Settled, Cache: 500 * mib}, now: now, want: 900},
+		{name: "all in use when constrained", status: Status{Phase: Constrained, Cache: 100 * mib}, now: now, want: 900},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.status.Need(tt.now); got != tt.want*mib {
+				t.Errorf("need = %d MiB, want %d", got/mib, tt.want)
+			}
+		})
+	}
+}
+
+// group is a sim that lives in the time of the test and fails when told to.
+type group struct {
+	*sim
+	readErr, reclaimErr error
+}
+
+func (g group) Read() (cgroup.Sample, error) {
+	if d := time.Since(g.now); d > 0 {
+		g.advance(d)
+	}
+	return g.sample(), g.readErr
+}
+
+func (g group) Reclaim(n uint64) error {
+	g.evict(int(n / mib))
+	return g.reclaimErr
+}
+
+func TestRun(t *testing.T) {
+	errRead, errReclaim, errStop := errors.New("read"), errors.New("reclaim"), errors.New("stop")
+	tests := []struct {
+		name       string
+		group      group
+		stop       bool // after the first sample
+		noProgress bool
+		want       Phase
+		err        error
+	}{
+		{name: "to the end", want: Settled},
+		{name: "without progress", noProgress: true, want: Settled},
+		{name: "cgroup is gone", group: group{readErr: errRead}, want: Baseline, err: errRead},
+		{name: "reclaim is refused", group: group{reclaimErr: errReclaim}, want: Evict, err: errReclaim},
+		{name: "stopped", stop: true, want: Baseline, err: errStop},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancelCause(t.Context())
+				defer cancel(nil)
+				g := tt.group
+				g.sim = newSim(map[time.Duration]int{s: 100, 0: 200})
+				g.now = time.Now()
+				steps := 0
+				progress := func(cgroup.Sample, Status) {
+					if steps++; tt.stop {
+						cancel(errStop)
+					}
+				}
+				if tt.noProgress {
+					progress = nil
+				}
+				got, err := Run(ctx, g, DefaultConfig(), 2*s, progress)
+				if got.Phase != tt.want || !errors.Is(err, tt.err) {
+					t.Errorf("phase %s, error %v; want %s and %v", got.Phase, err, tt.want, tt.err)
+				}
+				if (steps == 0) != (tt.noProgress || tt.group.readErr != nil) {
+					t.Errorf("%d progress reports", steps)
+				}
+			})
+		})
+	}
+}
