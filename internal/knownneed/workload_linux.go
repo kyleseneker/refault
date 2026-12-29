@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	mrand "math/rand/v2"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -25,11 +26,13 @@ const (
 type Workload struct {
 	Heap, ColdHeap  int
 	Hot, Warm, Cold int
-	HotMapped       bool   // use hot and warm data through a mapping and not read()
-	ColdMapped      bool   // use cold data through a mapping and not read()
-	ReadTwice       bool   // use cold data twice, which the classic LRU takes for a need
-	Stream          int    // MiB per second of new file data that is never used again
-	Dir             string // where its files go
+	HotMapped       bool          // use hot and warm data through a mapping and not read()
+	ColdMapped      bool          // use cold data through a mapping and not read()
+	ReadTwice       bool          // use cold data twice, which the classic LRU takes for a need
+	Random          int           // file data used through read() a page at a time in random order, like a database's
+	RandomPeriod    time.Duration // how often it uses a page of that, on average
+	Stream          int           // MiB per second of new file data that is never used again
+	Dir             string        // where its files go
 }
 
 // Run loads everything, calls ready and then keeps using what it needs until ctx is done.
@@ -39,6 +42,10 @@ func (w Workload) Run(ctx context.Context, ready func()) error {
 		return err
 	}
 	cold, err := w.open("cold", w.Cold, w.ColdMapped)
+	if err != nil {
+		return err
+	}
+	random, err := w.open("random", w.Random, false)
 	if err != nil {
 		return err
 	}
@@ -54,6 +61,7 @@ func (w Workload) Run(ctx context.Context, ready func()) error {
 		cold.all()
 	}
 	hot.all()
+	random.all()
 	ready()
 
 	loops := []*loop{
@@ -65,6 +73,12 @@ func (w Workload) Run(ctx context.Context, ready func()) error {
 		start := time.Now()
 		for _, l := range loops {
 			l.advance()
+		}
+		if w.Random > 0 {
+			pages := w.Random * mib / page
+			for range int(int64(pages) * int64(slice) / int64(w.RandomPeriod)) {
+				random.use(mrand.IntN(pages) * page)
+			}
 		}
 		if w.Stream > 0 && n%int(time.Second/slice) == 0 {
 			if _, err := w.create(fmt.Sprintf("stream%d", n), w.Stream); err != nil {

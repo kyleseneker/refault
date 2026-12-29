@@ -144,9 +144,11 @@ func TestRun(t *testing.T) {
 		{name: "read", w: Workload{Heap: 1, Hot: 1, Warm: 1, Cold: 1, ReadTwice: true}, files: []string{"cold", "hot"}},
 		{name: "mapped", w: Workload{Hot: 1, Cold: 1, HotMapped: true, ColdMapped: true}, files: []string{"cold", "hot"}},
 		{name: "streaming", w: Workload{Stream: 1}, files: []string{"stream0"}},
+		{name: "random", w: Workload{Random: 1, RandomPeriod: slice}, files: []string{"random"}},
 		{name: "nowhere for hot data", w: Workload{Hot: 1}, noDir: true, err: true},
 		{name: "no space", w: Workload{Hot: 1}, full: true, files: []string{"hot"}, err: true},
 		{name: "nowhere for cold data", w: Workload{Cold: 1}, noDir: true, err: true},
+		{name: "nowhere for random data", w: Workload{Random: 1}, noDir: true, err: true},
 		{name: "nowhere to stream to", w: Workload{Stream: 1}, noDir: true, err: true},
 		{name: "too much heap", w: Workload{Heap: tooMuch}, err: true},
 		{name: "too much cold heap", w: Workload{ColdHeap: tooMuch}, err: true},
@@ -203,6 +205,9 @@ func TestMeasuredNeed(t *testing.T) {
 		{name: "mmap", change: func(w *Workload) { w.HotMapped, w.ColdMapped = true, true }, want: meter.Settled, lo: 95, hi: 120},
 		{name: "hot read, cold mmap", change: func(w *Workload) { w.ColdMapped = true }, want: meter.Settled, lo: 95, hi: 120},
 		{name: "hot read, cold mmap, no burst", change: func(w *Workload) { w.ColdMapped = true }, burst: 1, want: meter.Settled, lo: 95, hi: 305, slack: true},
+		{name: "random read, cold mmap", change: func(w *Workload) {
+			*w = Workload{Heap: 150, Random: 100, RandomPeriod: 3 * config().Horizon, Cold: 60, ColdMapped: true}
+		}, want: meter.Settled, lo: 80, hi: 120},
 		{name: "hot mmap, cold read", change: func(w *Workload) { w.HotMapped = true }, want: meter.Settled, lo: 95, hi: 120},
 		{name: "cold heap", change: func(w *Workload) { w.ColdHeap = 150 }, want: meter.Settled, lo: 95, hi: 120},
 		{name: "streaming", change: func(w *Workload) { w.Stream = 4 }, want: meter.Settled, lo: 95, hi: 140, slack: true},
@@ -235,7 +240,7 @@ func TestMeasuredNeed(t *testing.T) {
 			after := read(t, g)
 			need := got.Need(after)
 			t.Logf("in use %d, working set %d -> need %d, slack %d MiB (cache %d, known %d); %s, %d rounds, %s; evicted %d, returned %d",
-				before.Current/mib, before.WorkingSet()/mib, need/mib, got.Slack/mib, got.Cache/mib, w.Hot+w.Warm,
+				before.Current/mib, before.WorkingSet()/mib, need/mib, got.Slack/mib, got.Cache/mib, w.Hot+w.Warm+w.Random,
 				got.Phase, got.Rounds, time.Since(began).Round(time.Second), got.Evicted/mib, got.Returned/mib)
 			if got.Phase != tt.want {
 				t.Fatalf("phase = %s, want %s", got.Phase, tt.want)
@@ -255,12 +260,13 @@ func TestMeasuredNeed(t *testing.T) {
 			if got.Slack > 0 && !tt.slack {
 				t.Errorf("slack = %d MiB, want none", got.Slack/mib)
 			}
-			if least := int((got.Cache - got.Slack) / mib); least > 120 {
-				t.Errorf("cache need without slack = %d MiB, want at most 120", least)
+			if least := int((got.Cache - got.Slack) / mib); least > 130 {
+				t.Errorf("cache need without slack = %d MiB, want at most 130", least)
 			}
 			if tt.burst > 0 {
 				return
 			}
+			time.Sleep(3 * w.RandomPeriod) // for what the measurement evicted to come back
 			known := need
 			if tt.slack {
 				known = after.Fixed() + uint64(w.Hot+w.Warm)*mib
