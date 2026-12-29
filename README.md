@@ -23,8 +23,10 @@ repeats the measurement on your kernel in about a minute.
 
 ## Status
 
-Early. It has been tested on one kernel (6.15, arm64, multi-generational LRU) with synthetic workloads and a stand-in
-for the Kubernetes API. It has not run on a real cluster, with swap, or with production workloads.
+Early. It has been tested with synthetic workloads on one kernel (6.15, arm64, multi-generational LRU) and on a one-node
+[kind](https://kind.sigs.k8s.io) cluster (Kubernetes 1.37, containerd), where the manifest below ran as it is and every
+pod settled within 2 MiB of its need or, when streaming, 11. It has not run with swap, on nodes that enforce SELinux or
+AppArmor on containers, or with production workloads.
 
 ## Measure one cgroup
 
@@ -41,7 +43,7 @@ for 10 seconds as not needed. `-json` prints bytes for scripts.
 ## Measure pods
 
 ```console
-$ make image    # push it to your registry and set its name in deploy/inseam.yaml
+$ make image IMAGE=registry.example.com/inseam:dev    # push it and set its name in deploy/inseam.yaml
 $ kubectl apply -f deploy/inseam.yaml
 $ kubectl label pod my-pod inseam/measure=true
 ```
@@ -54,7 +56,7 @@ SELinux or AppArmor on host paths may need an exception.
 |---|---|
 | `inseam_container_need_bytes` | What the container needs: its fixed memory now and its measured cache |
 | `inseam_container_need_slack_bytes` | Part of the need that could not be tested. The true need may be lower by up to this |
-| `inseam_container_result` | `settled`, `unsettled` (use kept changing, the need is a high estimate) or `constrained` (needs more than it has) |
+| `inseam_container_result` | `settled`, `unsettled` (use kept changing, the need is a high estimate) or `constrained` (needs more than it has: raise its limit and measure again) |
 | `inseam_container_returned_bytes_total` | What measuring cost the container: data it had to read again |
 
 Heap changes between measurements, so size from the highest value over time:
@@ -83,9 +85,9 @@ untested part is reported as slack.
 
 ## What it costs
 
-Measuring makes the container read some of its hot data again: about half to all of its needed cache per measurement in
-the table above, and 2.5 times in the case that needs a burst. A round stops evicting when stall time for memory or IO
-rises by more than 5%. inseam never changes a limit, never kills anything and never asks for heap to be swapped out.
+Measuring makes the container read some of its hot data again: between a third and 2.5 times its needed cache per
+measurement in these tests. The most was for mapped files and for the case that needs a burst. A round stops evicting
+when stall time for memory or IO rises by more than 5%. inseam never changes a limit, never kills anything and never asks for heap to be swapped out.
 
 ## Limits
 
