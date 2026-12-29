@@ -32,6 +32,7 @@ type sim struct {
 	chunks   []*chunk
 	victim   func(a, b *chunk) int
 	limit    int           // most chunks resident at once; zero for no limit
+	most     int           // most chunks evicted per request; zero for no limit
 	perFault time.Duration // IO stall per chunk read back
 	inflow   int           // new chunks per second, used once
 	slab     uint64        // reclaimable kernel caches, which nothing evicts here
@@ -70,6 +71,9 @@ func (k *sim) resident() []*chunk {
 }
 
 func (k *sim) evict(n int) {
+	if k.most > 0 {
+		n = min(n, k.most)
+	}
 	r := k.resident()
 	slices.SortStableFunc(r, k.victim)
 	for _, c := range r[:min(n, len(r))] {
@@ -162,8 +166,22 @@ func TestStep(t *testing.T) {
 		{name: "cold data behind more hot data than the burst", sizes: map[time.Duration]int{s: 100, 0: 200},
 			setup: func(k *sim, c *Config) { mapped(idle)(k, c); c.Burst = 50 * mib },
 			want:  Settled, lo: 300, hi: 300, slack: 200, returned: 100},
+		{name: "a kernel that evicts less than asked", sizes: map[time.Duration]int{s: 100, 0: 200},
+			setup: func(k *sim, c *Config) { mapped(idle)(k, c); k.most = 130 },
+			want:  Settled, lo: 100, hi: 120, returned: 1000},
+		{name: "a kernel that never gets to the cold data", sizes: map[time.Duration]int{s: 100, 0: 200},
+			setup: func(k *sim, c *Config) { mapped(idle)(k, c); k.most = 100 },
+			want:  Settled, lo: 300, hi: 300, slack: 200, returned: 200},
 		{name: "everything mapped", sizes: map[time.Duration]int{s: 100, 0: 200}, setup: mapped(func(*chunk) bool { return true }),
 			want: Settled, lo: 100, hi: 120, returned: 100},
+		{name: "cold data behind data used every few minutes", sizes: map[time.Duration]int{180 * s: 100, 0: 60},
+			setup: func(k *sim, c *Config) {
+				mapped(idle)(k, c)
+				for i, c := range k.chunks {
+					c.used = k.now.Add(-time.Duration(i%100) * c.period / 100)
+				}
+			},
+			want: Settled, lo: 95, hi: 110, returned: 300},
 		{name: "hot data behind hot data", sizes: map[time.Duration]int{s: 100, 2 * s: 100},
 			setup: mapped(func(c *chunk) bool { return c.period == 2*s }),
 			want:  Settled, lo: 200, hi: 200, returned: 250},
@@ -209,7 +227,7 @@ func TestNeed(t *testing.T) {
 		want   uint64 // MiB
 	}{
 		{name: "heap now and cache as measured", status: Status{Phase: Settled, Cache: 100 * mib}, now: now, want: 600},
-		{name: "no more cache than there is", status: Status{Phase: Settled, Cache: 500 * mib}, now: now, want: 900},
+		{name: "cache that is not back yet", status: Status{Phase: Settled, Cache: 500 * mib}, now: now, want: 1000},
 		{name: "all in use when constrained", status: Status{Phase: Constrained, Cache: 100 * mib}, now: now, want: 900},
 	}
 	for _, tt := range tests {

@@ -87,7 +87,7 @@ func (s Status) Need(now cgroup.Sample) uint64 {
 	if s.Phase == Constrained {
 		return now.Current
 	}
-	return now.Fixed() + min(s.Cache, now.Cache())
+	return now.Fixed() + s.Cache // which may be more than there is now: what was evicted to measure may not be back yet
 }
 
 // Meter is one measurement. It does no IO: Step takes a sample and says how much to reclaim.
@@ -107,6 +107,9 @@ type Meter struct {
 	bounces   int      // bounces in a row
 	mapped    bool     // mapped data was among what returned since the last round that was not a bounce
 	dug       bool     // a burst has found nothing cold
+	missed    bool     // the last burst has evicted no mapped data
+	front     uint64   // cache that is not mapped, as judged before the first burst
+	queued    uint64   // the part of front that was new data still waiting for its turn
 	held      []uint64 // cache at the end of each round
 
 	ahead  float64 // bytes to evict until all that was in the cache at the start has been offered; below zero once past it
@@ -176,7 +179,11 @@ func (m *Meter) begin(s cgroup.Sample) {
 //
 // The multi-generational LRU evicts data used through read() before mapped data, however idle that is, and puts it back
 // behind the mapped data when it returns. Small steps go round in the hot data for ever and never reach the cold.
+//
+// A burst is a test of the mapped data only. The rounds before have judged what is in front, and some of that may take
+// longer than a horizon to come back.
 func (m *Meter) dig(s cgroup.Sample) {
+	m.front, m.queued = max(m.front, front(s)), max(m.queued, m.waiting(s))
 	m.begin(s)
 	m.digging = true
 	m.target = min(front(s)+uint64(m.cfg.MaxStep*float64(s.Cache())), s.Cache())
@@ -239,6 +246,7 @@ func (m *Meter) judge(s cgroup.Sample) {
 	m.status.Returned += uint64(returned)
 	m.held = append(m.held, s.Cache())
 
+	viaMapping := float64(s.MajorFaults-m.round.MajorFaults) * readahead
 	// Judged by what the cache lost and not by the eviction counter, new data that passes through does not count.
 	share := 1.0 // when next to nothing can be evicted, all that is left is in use
 	if lost := shrunk + returned; lost > float64(m.asked)/10 {
@@ -246,13 +254,14 @@ func (m *Meter) judge(s cgroup.Sample) {
 	}
 	if m.digging && !m.overspent {
 		m.ahead = math.Inf(-1)
-		// The hot data in front returns by design. What matters is whether the step behind it did.
-		if m.dug = shrunk < m.cfg.Returned*m.cfg.MaxStep*float64(m.round.Cache()); !m.dug {
-			share = 0
+		cold := max(0, float64(m.round.Mapped)-float64(s.Mapped))
+		share = 1
+		if m.missed = cold+viaMapping < minCache; !m.missed {
+			share = viaMapping / (cold + viaMapping)
+			m.dug = share >= m.cfg.Returned
 		}
 	}
 	if share >= m.cfg.Returned {
-		viaMapping := float64(s.MajorFaults-m.round.MajorFaults) * readahead
 		m.bounced(viaMapping >= returned/2)
 	} else {
 		m.progressed(share)
@@ -285,22 +294,23 @@ func (m *Meter) progressed(share float64) {
 func (m *Meter) next(s cgroup.Sample) {
 	last := m.status.Rounds >= m.cfg.MaxRounds
 	switch settled := m.bounces >= m.cfg.Confirm || s.Cache() < minCache; {
-	case settled && !last && m.hidden(s) > 0 && front(s) <= m.cfg.Burst:
+	case settled && !last && !m.missed && m.hidden(s) > 0 && front(s) <= m.cfg.Burst:
 		m.dig(s)
 	case settled:
 		m.finish(Settled, s)
 	case last:
 		m.finish(Unsettled, s)
-		m.status.Cache = slices.Max(m.held[max(0, len(m.held)-recentRounds):])
+		m.status.Cache = max(m.status.Cache, slices.Max(m.held[max(0, len(m.held)-recentRounds):]))
 	default:
 		m.begin(s)
 	}
 }
 
 func (m *Meter) finish(p Phase, s cgroup.Sample) {
-	m.status.Phase, m.status.Cache, m.status.Finished = p, s.Cache(), s.Time
+	m.status.Phase, m.status.Finished = p, s.Time
+	m.status.Cache = s.Cache() - front(s) + max(front(s), m.front)
 	if p == Settled {
-		m.status.Slack = min(m.hidden(s)+m.waiting(s), s.Cache())
+		m.status.Slack = min(m.hidden(s)+m.waiting(s)+m.queued, m.status.Cache)
 	}
 }
 
