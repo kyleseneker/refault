@@ -4,6 +4,7 @@ BIN := bin/inseam
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X github.com/kyleseneker/inseam/internal/cli.Version=$(VERSION)
 PODMAN ?= podman
+IMAGE ?= inseam:dev
 # Any Linux image with a shell will do. The test binary is static.
 TEST_IMAGE ?= docker.io/library/alpine:edge
 
@@ -35,7 +36,7 @@ test-kernel: ## Measure workloads of known need on Podman's kernel, in a contain
 		sh -c 'cp /test/knownneed.test /root/ && exec /root/knownneed.test -test.v -test.parallel 9'
 
 image: ## Build the container image
-	$(PODMAN) build -t inseam --build-arg VERSION=$(VERSION) -f Containerfile .
+	$(PODMAN) build -t $(IMAGE) --build-arg VERSION=$(VERSION) -f Containerfile .
 
 clean: ## Remove build output
 	rm -rf bin cover.out
