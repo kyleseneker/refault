@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -52,6 +53,10 @@ func kernelTest(t *testing.T) {
 
 // delegate moves this process out of the root of its hierarchy so that cgroups below it can have controllers.
 func delegate() error {
+	// Only the root of the whole machine has no type. Its processes are not for a test to move.
+	if _, err := os.Stat(filepath.Join(root, "cgroup.type")); err != nil {
+		return fmt.Errorf("run this in a container that has a cgroup namespace: %w", err)
+	}
 	leaf := filepath.Join(root, "test")
 	if err := os.MkdirAll(leaf, 0o755); err != nil {
 		return err
@@ -73,6 +78,10 @@ func start(t *testing.T, w Workload) string {
 	t.Helper()
 	dir := filepath.Join(root, strings.NewReplacer("/", "_", " ", "_", ",", "").Replace(t.Name()))
 	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The known needs are those without swap. A kernel that has none has no such file.
+	if err := os.WriteFile(filepath.Join(dir, "memory.swap.max"), []byte("0"), 0); err != nil && !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
 	}
 	fd, err := syscall.Open(dir, syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
