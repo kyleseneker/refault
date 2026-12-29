@@ -1,0 +1,194 @@
+// Package cgroup reads the memory accounting of one cgroup v2 directory and asks the kernel to reclaim from it.
+package cgroup
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+// ErrSwap means a reclaim could push heap out to swap and this kernel offers no way to forbid it.
+var ErrSwap = errors.New("cgroup can swap and the kernel's memory.reclaim has no swappiness argument (needs Linux 6.11)")
+
+// Sample is the state of a cgroup at one moment. Sizes are bytes. The counters and the stall times only ever grow.
+type Sample struct {
+	Time            time.Time
+	Current         uint64
+	File            uint64 // page cache, including shared memory
+	Shmem           uint64
+	Mapped          uint64 // file pages that some process has mapped, without shared memory
+	InactiveFile    uint64
+	SlabReclaimable uint64
+	Evicted         uint64 // pages reclaimed from the cgroup
+	Refaulted       uint64 // file pages read back after they were evicted
+	MajorFaults     uint64 // times a process waited for a page that it had mapped
+	MemStall        time.Duration
+	IOStall         time.Duration
+}
+
+// Cache is the memory that reclaim can take back without swap: file pages and reclaimable kernel caches.
+func (s Sample) Cache() uint64 { return min(sub(s.File, s.Shmem)+s.SlabReclaimable, s.Current) }
+
+// Fixed is the memory that reclaim cannot take back without swap: heap, shared memory and the rest of the kernel's.
+func (s Sample) Fixed() uint64 { return s.Current - s.Cache() }
+
+// WorkingSet is the figure the kubelet evicts by and the Vertical Pod Autoscaler sizes by.
+func (s Sample) WorkingSet() uint64 { return sub(s.Current, s.InactiveFile) }
+
+func sub(a, b uint64) uint64 { return a - min(a, b) }
+
+// Group is a cgroup v2 directory.
+type Group struct {
+	dir      string
+	fileOnly bool // the kernel takes swappiness=0
+	canSwap  bool
+	request  func(string) error // writes to memory.reclaim
+}
+
+// Open checks that dir is a cgroup whose memory can be read and reclaimed.
+func Open(dir string) (*Group, error) {
+	if _, err := os.Stat(filepath.Join(dir, "memory.current")); err != nil {
+		return nil, fmt.Errorf("not a cgroup v2 directory with the memory controller: %w", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "memory.reclaim")); err != nil {
+		return nil, fmt.Errorf("no memory.reclaim (needs Linux 5.19): %w", err)
+	}
+	g := &Group{dir: dir, fileOnly: true, canSwap: canSwap(dir, "/proc/meminfo")}
+	g.request = g.write
+	return g, nil
+}
+
+// canSwap errs towards true: only a proven absence of swap makes a plain reclaim safe for the heap.
+func canSwap(dir, meminfo string) bool {
+	if b, err := os.ReadFile(filepath.Join(dir, "memory.swap.max")); err == nil && strings.TrimSpace(string(b)) == "0" {
+		return false
+	}
+	info, err := readKeyed(meminfo)
+	total, ok := info["SwapTotal:"]
+	return err != nil || !ok || total > 0
+}
+
+// Read takes a sample.
+func (g *Group) Read() (Sample, error) {
+	s := Sample{Time: time.Now()}
+	b, err := os.ReadFile(filepath.Join(g.dir, "memory.current"))
+	if err != nil {
+		return s, err
+	}
+	if s.Current, err = strconv.ParseUint(strings.TrimSpace(string(b)), 10, 64); err != nil {
+		return s, fmt.Errorf("memory.current: %w", err)
+	}
+	stat, err := readKeyed(filepath.Join(g.dir, "memory.stat"))
+	if err != nil {
+		return s, err
+	}
+	page := uint64(os.Getpagesize())
+	s.File = stat["file"]
+	s.Shmem = stat["shmem"]
+	s.Mapped = sub(stat["file_mapped"], s.Shmem)
+	s.InactiveFile = stat["inactive_file"]
+	s.SlabReclaimable = stat["slab_reclaimable"]
+	s.Evicted = stat["pgsteal"] * page
+	s.Refaulted = stat["workingset_refault_file"] * page
+	s.MajorFaults = stat["pgmajfault"]
+	if s.MemStall, err = readStall(filepath.Join(g.dir, "memory.pressure")); err != nil {
+		return s, err
+	}
+	s.IOStall, err = readStall(filepath.Join(g.dir, "io.pressure"))
+	return s, err
+}
+
+// Reclaim asks the kernel to take back up to n bytes of cache, never heap. Getting less than n is not an error.
+func (g *Group) Reclaim(n uint64) error {
+	if g.fileOnly {
+		err := g.request(fmt.Sprintf("%d swappiness=0", n))
+		if !errors.Is(err, syscall.EINVAL) {
+			return err
+		}
+		g.fileOnly = false
+	}
+	if g.canSwap {
+		return ErrSwap
+	}
+	return g.request(strconv.FormatUint(n, 10))
+}
+
+// write goes around os.File, which repeats a write that a signal interrupts and would so reclaim n bytes again.
+func (g *Group) write(request string) error {
+	fd, err := syscall.Open(filepath.Join(g.dir, "memory.reclaim"), syscall.O_WRONLY|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return fmt.Errorf("open memory.reclaim: %w", err)
+	}
+	defer func() { _ = syscall.Close(fd) }()
+	_, err = syscall.Write(fd, []byte(request))
+	return ignorePartial(err)
+}
+
+// ignorePartial drops the errors that mean the kernel reclaimed less than it was asked to.
+func ignorePartial(err error) error {
+	if err == nil || errors.Is(err, syscall.EAGAIN) || errors.Is(err, syscall.EINTR) {
+		return nil
+	}
+	return fmt.Errorf("write memory.reclaim: %w", err)
+}
+
+// readKeyed parses lines of a name and a number, as in memory.stat and /proc/meminfo.
+func readKeyed(path string) (map[string]uint64, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	m := make(map[string]uint64, 64)
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		if fields := strings.Fields(sc.Text()); len(fields) >= 2 {
+			if v, err := strconv.ParseUint(fields[1], 10, 64); err == nil {
+				m[fields[0]] = v
+			}
+		}
+	}
+	return m, sc.Err()
+}
+
+// readStall returns the total time in which some task waited. A kernel without pressure accounting reads as zero.
+func readStall(path string) (time.Duration, error) {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.EOPNOTSUPP) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	for line := range strings.Lines(string(b)) {
+		if _, total, ok := strings.Cut(line, "total="); ok && strings.HasPrefix(line, "some ") {
+			us, err := strconv.ParseInt(strings.TrimSpace(total), 10, 64)
+			if err != nil {
+				return 0, fmt.Errorf("%s: %w", path, err)
+			}
+			return time.Duration(us) * time.Microsecond, nil
+		}
+	}
+	return 0, nil
+}
+
+// NodePressure returns the share of the last ten seconds in which some task on this machine waited for memory.
+func NodePressure() float64 { return nodePressure("/proc/pressure/memory") }
+
+func nodePressure(path string) float64 {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	var avg10 float64
+	if _, err := fmt.Sscanf(string(b), "some avg10=%f", &avg10); err != nil {
+		return 0
+	}
+	return avg10 / 100
+}

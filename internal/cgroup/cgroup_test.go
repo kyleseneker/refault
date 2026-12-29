@@ -1,0 +1,273 @@
+package cgroup
+
+import (
+	"errors"
+	"maps"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+const noPressure = "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"
+
+// fake returns a directory with the files of a cgroup, changed as asked. An empty name in dirs makes a file a
+// directory, which can be found but neither read nor written.
+func fake(t *testing.T, changed map[string]string, missing []string, dirs ...string) string {
+	t.Helper()
+	files := map[string]string{
+		"memory.current":  "1000000\n",
+		"memory.reclaim":  "",
+		"memory.swap.max": "0\n",
+		"memory.stat": "anon 300000\nfile 600000\nfile_mapped 150000\nshmem 50000\ninactive_file 400000\n" +
+			"slab_reclaimable 20000\npgsteal 10\nworkingset_refault_file 3\npgmajfault 7\nodd\nodder x\n",
+		"memory.pressure": "some avg10=0.00 avg60=0.00 avg300=0.00 total=1500\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=9\n",
+		"io.pressure":     "some avg10=0.00 avg60=0.00 avg300=0.00 total=2500\n",
+	}
+	maps.Copy(files, changed)
+	for _, name := range missing {
+		delete(files, name)
+	}
+	dir := t.TempDir()
+	for _, name := range dirs {
+		delete(files, name)
+		if err := os.Mkdir(filepath.Join(dir, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func TestSample(t *testing.T) {
+	tests := []struct {
+		name                     string
+		s                        Sample
+		cache, fixed, workingSet uint64
+	}{
+		{name: "all kinds", s: Sample{Current: 1000, File: 600, Shmem: 50, InactiveFile: 400, SlabReclaimable: 20},
+			cache: 570, fixed: 430, workingSet: 600},
+		{name: "counters ahead of the total", s: Sample{Current: 100, File: 150, InactiveFile: 120}, cache: 100},
+		{name: "more shared memory than file", s: Sample{Current: 100, File: 10, Shmem: 20}, fixed: 100, workingSet: 100},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.s.Cache(); got != tt.cache {
+				t.Errorf("cache = %d, want %d", got, tt.cache)
+			}
+			if got := tt.s.Fixed(); got != tt.fixed {
+				t.Errorf("fixed = %d, want %d", got, tt.fixed)
+			}
+			if got := tt.s.WorkingSet(); got != tt.workingSet {
+				t.Errorf("working set = %d, want %d", got, tt.workingSet)
+			}
+		})
+	}
+}
+
+func TestOpen(t *testing.T) {
+	tests := []struct {
+		name    string
+		missing []string
+		err     string
+	}{
+		{name: "cgroup"},
+		{name: "another directory", missing: []string{"memory.current"}, err: "not a cgroup v2 directory"},
+		{name: "old kernel", missing: []string{"memory.reclaim"}, err: "needs Linux 5.19"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			checkErr(t, func() error { _, err := Open(fake(t, nil, tt.missing)); return err }(), tt.err)
+		})
+	}
+}
+
+func checkErr(t *testing.T, err error, want string) {
+	t.Helper()
+	if (err == nil) != (want == "") || err != nil && !strings.Contains(err.Error(), want) {
+		t.Errorf("error = %v, want %q", err, want)
+	}
+}
+
+func TestCanSwap(t *testing.T) {
+	tests := []struct {
+		name    string
+		limit   string // none when empty
+		meminfo string // none when empty
+		want    bool
+	}{
+		{name: "swap is off for the cgroup", limit: "0\n", meminfo: "SwapTotal: 1024 kB\n"},
+		{name: "machine without swap", limit: "max\n", meminfo: "MemTotal: 1024 kB\nSwapTotal: 0 kB\n"},
+		{name: "machine with swap", limit: "max\n", meminfo: "SwapTotal: 1024 kB\n", want: true},
+		{name: "kernel without swap accounting", meminfo: "SwapTotal: 1024 kB\n", want: true},
+		{name: "unknown", meminfo: "MemTotal: 1024 kB\n", want: true},
+		{name: "unreadable", want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, content := range map[string]string{"memory.swap.max": tt.limit, "meminfo": tt.meminfo} {
+				if content != "" {
+					if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if got := canSwap(dir, filepath.Join(dir, "meminfo")); got != tt.want {
+				t.Errorf("canSwap = %t, want %t", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestRead(t *testing.T) {
+	page := uint64(os.Getpagesize())
+	full := Sample{
+		Current: 1000000, File: 600000, Shmem: 50000, Mapped: 100000, InactiveFile: 400000, SlabReclaimable: 20000,
+		Evicted: 10 * page, Refaulted: 3 * page, MajorFaults: 7,
+		MemStall: 1500 * time.Microsecond, IOStall: 2500 * time.Microsecond,
+	}
+	noStall := full
+	noStall.MemStall, noStall.IOStall = 0, 0
+	tests := []struct {
+		name    string
+		changed map[string]string
+		missing []string
+		dirs    []string
+		want    Sample
+		err     string
+	}{
+		{name: "all files", want: full},
+		{name: "no pressure accounting", missing: []string{"memory.pressure", "io.pressure"}, want: noStall},
+		{name: "empty pressure files", changed: map[string]string{"memory.pressure": "", "io.pressure": ""}, want: noStall},
+		{name: "current is gone", dirs: []string{"memory.current"}, err: "memory.current"},
+		{name: "current is not a number", changed: map[string]string{"memory.current": "max\n"}, err: "memory.current"},
+		{name: "stat is gone", missing: []string{"memory.stat"}, err: "memory.stat"},
+		{name: "memory pressure is unreadable", dirs: []string{"memory.pressure"}, err: "memory.pressure"},
+		{name: "io pressure is not a number", changed: map[string]string{"io.pressure": "some total=x\n"}, err: "io.pressure"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := &Group{dir: fake(t, tt.changed, tt.missing, tt.dirs...)}
+			got, err := g.Read()
+			checkErr(t, err, tt.err)
+			if got.Time = (time.Time{}); err == nil && got != tt.want {
+				t.Errorf("sample = %+v\nwant     %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestReclaim(t *testing.T) {
+	refused := errors.New("refused")
+	tests := []struct {
+		name    string
+		canSwap bool
+		replies []error
+		want    []string // requests in order, for two calls
+		err     error
+	}{
+		{name: "kernel that spares the heap", canSwap: true, replies: []error{nil, nil},
+			want: []string{"4096 swappiness=0", "4096 swappiness=0"}},
+		{name: "older kernel without swap", replies: []error{syscall.EINVAL, nil, nil},
+			want: []string{"4096 swappiness=0", "4096", "4096"}},
+		{name: "older kernel with swap", canSwap: true, replies: []error{syscall.EINVAL},
+			want: []string{"4096 swappiness=0"}, err: ErrSwap},
+		{name: "refused", replies: []error{refused, refused},
+			want: []string{"4096 swappiness=0", "4096 swappiness=0"}, err: refused},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got []string
+			g := &Group{fileOnly: true, canSwap: tt.canSwap, request: func(r string) error {
+				got = append(got, r)
+				return tt.replies[len(got)-1]
+			}}
+			for range 2 {
+				if err := g.Reclaim(4096); !errors.Is(err, tt.err) {
+					t.Errorf("error = %v, want %v", err, tt.err)
+				}
+			}
+			if strings.Join(got, "|") != strings.Join(tt.want, "|") {
+				t.Errorf("requests = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestWrite(t *testing.T) {
+	tests := []struct {
+		name string
+		dirs []string
+		want string
+		err  string
+	}{
+		{name: "request", want: "4096"},
+		{name: "not writable", dirs: []string{"memory.reclaim"}, err: "open memory.reclaim"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := fake(t, nil, nil, tt.dirs...)
+			checkErr(t, (&Group{dir: dir}).write("4096"), tt.err)
+			if b, _ := os.ReadFile(filepath.Join(dir, "memory.reclaim")); string(b) != tt.want {
+				t.Errorf("wrote %q, want %q", b, tt.want)
+			}
+		})
+	}
+}
+
+func TestIgnorePartial(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want error
+	}{
+		{name: "all reclaimed"},
+		{name: "less reclaimed", err: syscall.EAGAIN},
+		{name: "interrupted", err: syscall.EINTR},
+		{name: "no such argument", err: syscall.EINVAL, want: syscall.EINVAL},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := ignorePartial(tt.err); !errors.Is(got, tt.want) {
+				t.Errorf("error = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestNodePressure(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string // no file when empty
+		want    float64
+	}{
+		{name: "calm", content: noPressure},
+		{name: "short of memory", content: "some avg10=12.50 avg60=0.00 avg300=0.00 total=0\n", want: 0.125},
+		{name: "no pressure accounting"},
+		{name: "unknown format", content: "none\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "memory")
+			if tt.content != "" {
+				if err := os.WriteFile(path, []byte(tt.content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := nodePressure(path); math.Abs(got-tt.want) > 1e-9 {
+				t.Errorf("pressure = %v, want %v", got, tt.want)
+			}
+		})
+	}
+	if got := NodePressure(); got < 0 || got > 1 {
+		t.Errorf("pressure of this machine = %v", got)
+	}
+}
