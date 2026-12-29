@@ -14,6 +14,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/kyleseneker/inseam/internal/agent"
@@ -41,11 +42,11 @@ func runAgent(ctx context.Context, args []string, _, stderr io.Writer) error {
 	if *parallel < 1 {
 		return errors.New("-parallel must be at least 1")
 	}
-	rest, err := clientcmd.BuildConfigFromFlags("", *kubeconfig)
+	config, err := clusterConfig(*kubeconfig)
 	if err != nil {
 		return err
 	}
-	client, err := kubernetes.NewForConfig(rest)
+	client, err := kubernetes.NewForConfig(config)
 	if err != nil {
 		return err
 	}
@@ -57,10 +58,18 @@ func runAgent(ctx context.Context, args []string, _, stderr io.Writer) error {
 	log := slog.New(slog.NewJSONHandler(stderr, nil))
 	a := agent.New(agent.Config{Meter: *m, Tick: *tick, Every: *every, Parallel: *parallel, MaxPressure: *pressure}, log)
 	server := serve(l, a)
-	log.Info("started", "node", o.Node, "selector", o.Selector, "listen", l.Addr().String(), "horizon", m.Horizon)
+	log.Info("started", "node", o.Node, "selector", o.Selector, "listen", l.Addr().String(), "horizon", m.Horizon.String())
 	kube.Watch(ctx, client, o, func(t []agent.Target) { a.Sync(ctx, t) })
 	a.Wait()
 	return server.Close()
+}
+
+// clusterConfig says how to reach the cluster: as the kubeconfig file does, or as one of its pods when there is none.
+func clusterConfig(kubeconfig string) (*rest.Config, error) {
+	if kubeconfig == "" {
+		return rest.InClusterConfig()
+	}
+	return clientcmd.BuildConfigFromFlags("", kubeconfig)
 }
 
 // serve answers on l until the returned server is closed.

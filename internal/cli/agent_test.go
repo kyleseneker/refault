@@ -71,6 +71,7 @@ func (s *stopper) Write(b []byte) (int, error) {
 }
 
 func TestRunAgent(t *testing.T) {
+	t.Setenv("KUBERNETES_SERVICE_HOST", "") // not in a cluster
 	taken, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -85,13 +86,15 @@ func TestRunAgent(t *testing.T) {
 		name string
 		args []string
 		log  string // ends the run
+		also string // in the log by then
 		err  string
 	}{
 		{name: "measures the pods of the node", args: []string{"-node", "node1", "-kubeconfig", good, "-listen", "127.0.0.1:0",
-			"-cgroup-root", root, "-horizon", "20ms", "-tick", "5ms"}, log: `"container":"app","result":"settled"`},
+			"-cgroup-root", root, "-horizon", "20ms", "-tick", "5ms"}, log: `"container":"app","result":"settled"`, also: `"horizon":"20ms"`},
 		{name: "wrong flag", args: []string{"-nodes", "1"}, err: "usage"},
 		{name: "no node", err: "NODE_NAME"},
 		{name: "no slots", args: []string{"-node", "node1", "-parallel", "0"}, err: "-parallel"},
+		{name: "neither kubeconfig nor cluster", args: []string{"-node", "node1"}, err: "in-cluster"},
 		{name: "no kubeconfig", args: []string{"-node", "node1", "-kubeconfig", "missing"}, err: "missing"},
 		{name: "contradicting kubeconfig", args: []string{"-node", "node1", "-kubeconfig",
 			kubeconfig(t, "https://127.0.0.1:1", `client-certificate-data: eA==, client-key-data: eA==`)}, err: "PEM"},
@@ -106,8 +109,10 @@ func TestRunAgent(t *testing.T) {
 			if (err == nil) != (tt.err == "") || err != nil && !strings.Contains(err.Error(), tt.err) {
 				t.Errorf("error = %v, want %q", err, tt.err)
 			}
-			if !strings.Contains(stderr.String(), tt.log) {
-				t.Errorf("log = %s, want %q", &stderr.Buffer, tt.log)
+			for _, want := range []string{tt.log, tt.also} {
+				if !strings.Contains(stderr.String(), want) {
+					t.Errorf("log = %s, want %q", &stderr.Buffer, want)
+				}
 			}
 		})
 	}
