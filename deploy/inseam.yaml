@@ -1,0 +1,92 @@
+# Measures the pods labelled inseam/measure=true on every node. Build and push the image first and set its name below.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: inseam
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: inseam
+  namespace: inseam
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: inseam
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: inseam
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: inseam
+subjects:
+  - kind: ServiceAccount
+    name: inseam
+    namespace: inseam
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: inseam
+  namespace: inseam
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: inseam
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: inseam
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9743"
+    spec:
+      serviceAccountName: inseam
+      nodeSelector:
+        kubernetes.io/os: linux
+      containers:
+        - name: inseam
+          image: inseam:dev
+          args: [agent, -cgroup-root=/host/cgroup]
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          ports:
+            - name: metrics
+              containerPort: 9743
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+          resources:
+            requests:
+              cpu: 20m
+              memory: 64Mi
+            limits:
+              memory: 128Mi
+          securityContext:
+            runAsUser: 0 # the kernel lets only root write to memory.reclaim
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+          volumeMounts:
+            - name: cgroup
+              mountPath: /host/cgroup
+      volumes:
+        - name: cgroup
+          hostPath:
+            path: /sys/fs/cgroup
+            type: Directory
