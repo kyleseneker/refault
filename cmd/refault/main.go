@@ -1,4 +1,4 @@
-// Command inseam measures how much memory a cgroup needs.
+// Command refault measures how much memory a cgroup needs.
 package main
 
 import (
@@ -7,7 +7,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/kyleseneker/inseam/internal/cli"
+	"github.com/kyleseneker/refault/internal/cli"
 )
 
 var exit = os.Exit // replaced in tests

@@ -1,4 +1,4 @@
-module github.com/kyleseneker/inseam
+module github.com/kyleseneker/refault
 
 go 1.27.0
 

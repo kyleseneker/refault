@@ -17,16 +17,16 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 
-	"github.com/kyleseneker/inseam/internal/agent"
-	"github.com/kyleseneker/inseam/internal/kube"
+	"github.com/kyleseneker/refault/internal/agent"
+	"github.com/kyleseneker/refault/internal/kube"
 )
 
 func runAgent(ctx context.Context, args []string, _, stderr io.Writer) error {
-	fs := flag.NewFlagSet("inseam agent", flag.ContinueOnError)
+	fs := flag.NewFlagSet("refault agent", flag.ContinueOnError)
 	m, tick := meterFlags(fs)
 	o := kube.Options{}
 	fs.StringVar(&o.Node, "node", os.Getenv("NODE_NAME"), "name of this node (default $NODE_NAME)")
-	fs.StringVar(&o.Selector, "selector", "inseam/measure=true", "label selector of the pods to measure")
+	fs.StringVar(&o.Selector, "selector", "refault/measure=true", "label selector of the pods to measure")
 	fs.StringVar(&o.Root, "cgroup-root", "/sys/fs/cgroup", "where the node's cgroup hierarchy is mounted")
 	every := fs.Duration("every", time.Hour, "time between two measurements of a container")
 	parallel := fs.Int("parallel", 4, "containers under measurement at once")

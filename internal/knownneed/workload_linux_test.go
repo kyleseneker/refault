@@ -16,14 +16,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kyleseneker/inseam/internal/cgroup"
-	"github.com/kyleseneker/inseam/internal/meter"
+	"github.com/kyleseneker/refault/internal/cgroup"
+	"github.com/kyleseneker/refault/internal/meter"
 )
 
 const (
 	root        = "/sys/fs/cgroup"
-	workloadEnv = "INSEAM_WORKLOAD"
-	cgroupEnv   = "INSEAM_CGROUP"
+	workloadEnv = "REFAULT_WORKLOAD"
+	cgroupEnv   = "REFAULT_CGROUP"
 	tick        = 200 * time.Millisecond
 )
 
@@ -44,12 +44,12 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// kernelTest skips t unless INSEAM_KERNEL says that this process may change its cgroup hierarchy, as it may in the
+// kernelTest skips t unless REFAULT_KERNEL says that this process may change its cgroup hierarchy, as it may in the
 // container of `make test-kernel`.
 func kernelTest(t *testing.T) {
 	t.Helper()
-	if os.Getenv("INSEAM_KERNEL") == "" {
-		t.Skip("set INSEAM_KERNEL=1 to measure workloads on this kernel")
+	if os.Getenv("REFAULT_KERNEL") == "" {
+		t.Skip("set REFAULT_KERNEL=1 to measure workloads on this kernel")
 	}
 	if err := delegate(); err != nil {
 		t.Fatal("cannot set up cgroups:", err)

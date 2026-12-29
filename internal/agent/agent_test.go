@@ -13,8 +13,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/kyleseneker/inseam/internal/cgroup"
-	"github.com/kyleseneker/inseam/internal/meter"
+	"github.com/kyleseneker/refault/internal/cgroup"
+	"github.com/kyleseneker/refault/internal/meter"
 )
 
 const mib = 1 << 20

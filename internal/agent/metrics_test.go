@@ -10,14 +10,14 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/prometheus/common/expfmt"
 
-	"github.com/kyleseneker/inseam/internal/meter"
+	"github.com/kyleseneker/refault/internal/meter"
 )
 
 func TestCollect(t *testing.T) {
 	names := []string{"need_bytes", "need_slack_bytes", "cache_need_bytes", "result", "measured_timestamp_seconds",
 		"measuring", "usage_bytes", "fixed_bytes", "working_set_bytes", "evicted_bytes_total", "returned_bytes_total"}
 	for i, name := range names {
-		names[i] = "inseam_container_" + name
+		names[i] = "refault_container_" + name
 	}
 	ended := time.Unix(1700000000, 0)
 	tests := []struct {
@@ -54,7 +54,7 @@ func TestCollect(t *testing.T) {
 				if result != "" {
 					result = `,result="` + result + `"`
 				}
-				want.WriteString("inseam_container_" + name + `{container="app-a",namespace="shop",pod="cart"` + result + "} " + value + "\n")
+				want.WriteString("refault_container_" + name + `{container="app-a",namespace="shop",pod="cart"` + result + "} " + value + "\n")
 			}
 			got, err := testutil.CollectAndFormat(a, expfmt.TypeTextPlain, names...)
 			if err != nil {

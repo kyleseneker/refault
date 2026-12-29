@@ -1,19 +1,19 @@
-# Measures the pods labelled inseam/measure=true on every node. Build and push the image first and set its name below.
+# Measures the pods labelled refault/measure=true on every node. Build and push the image first and set its name below.
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: inseam
+  name: refault
 ---
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: inseam
-  namespace: inseam
+  name: refault
+  namespace: refault
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: inseam
+  name: refault
 rules:
   - apiGroups: [""]
     resources: [pods]
@@ -22,39 +22,39 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: inseam
+  name: refault
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: inseam
+  name: refault
 subjects:
   - kind: ServiceAccount
-    name: inseam
-    namespace: inseam
+    name: refault
+    namespace: refault
 ---
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
-  name: inseam
-  namespace: inseam
+  name: refault
+  namespace: refault
 spec:
   selector:
     matchLabels:
-      app.kubernetes.io/name: inseam
+      app.kubernetes.io/name: refault
   template:
     metadata:
       labels:
-        app.kubernetes.io/name: inseam
+        app.kubernetes.io/name: refault
       annotations:
         prometheus.io/scrape: "true"
         prometheus.io/port: "9743"
     spec:
-      serviceAccountName: inseam
+      serviceAccountName: refault
       nodeSelector:
         kubernetes.io/os: linux
       containers:
-        - name: inseam
-          image: inseam:dev
+        - name: refault
+          image: refault:dev
           args: [agent, -cgroup-root=/host/cgroup]
           env:
             - name: NODE_NAME

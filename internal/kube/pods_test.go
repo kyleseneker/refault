@@ -12,7 +12,7 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
-	"github.com/kyleseneker/inseam/internal/agent"
+	"github.com/kyleseneker/refault/internal/agent"
 )
 
 func status(name, id string, running bool) corev1.ContainerStatus {

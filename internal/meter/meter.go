@@ -11,7 +11,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/kyleseneker/inseam/internal/cgroup"
+	"github.com/kyleseneker/refault/internal/cgroup"
 )
 
 // Config sets how a measurement trades speed for disturbance.

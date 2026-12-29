@@ -1,12 +1,13 @@
-# inseam
+# refault
 
-inseam measures how much memory a pod needs, by taking a little away and counting what comes back.
+refault measures how much memory a pod needs, by taking a little away and counting what comes back.
+The kernel calls data that comes back a refault.
 
 Kubernetes sizes and evicts pods by the *working set*: memory in use minus `inactive_file`. That figure depends on how
 a process reads its files and on the kernel's page-reclaim code, not only on what the process needs. These pods all
 need the same 100 MiB of page cache on top of their heap (Linux 6.15, sizes in MiB):
 
-| Pod | In use | Working set | inseam | True need |
+| Pod | In use | Working set | refault | True need |
 |---|---|---|---|---|
 | reads its files | 353 | 53 | 153 | 154 |
 | reads them twice at the start | 354 | 54 | 153 | 154 |
@@ -19,20 +20,20 @@ need the same 100 MiB of page cache on top of their heap (Linux 6.15, sizes in M
 | writes a log at 4 MiB/s, has no cold files | 152 | 52 | 173 | 154 |
 | is short of memory | 89 | 52 | "constrained" | 154 |
 
-With inseam's figure plus 10% as its memory limit, each of the first nine read next to nothing back. At 20%
+With refault's figure plus 10% as its memory limit, each of the first nine read next to nothing back. At 20%
 below their true need, each re-read more than 5 MiB/s. True need is heap, hot data and about 4 MiB for the process
-itself. Slack is what inseam could not test: the need may be lower by up to that. It varies from run to run.
+itself. Slack is what refault could not test: the need may be lower by up to that. It varies from run to run.
 `make test-kernel` repeats the measurement on your kernel in about a minute.
 
 Real applications, each under a steady load, with the smallest memory limit that did not slow it down:
 
-| Application | In use | Working set | inseam, each run | Smallest limit |
+| Application | In use | Working set | refault, each run | Smallest limit |
 |---|---|---|---|---|
 | PostgreSQL 18, 1.5 GB of data, keys from all over it | 1,828 | 194 | 1,975 to 2,014 | 1,700 |
 | Prometheus 3.5, dashboards over 24 of 48 hours of data | 500 | 500 | 266 to 277 | 274 |
 | Redis 8, 500,000 keys | 338 | 338 | 336 to 337 | 354 |
 
-inseam's figure plus 15% worked as a limit for all three. The working set plus 15% did not for PostgreSQL, whose 95th
+refault's figure plus 15% worked as a limit for all three. The working set plus 15% did not for PostgreSQL, whose 95th
 percentile latency rose from 4 ms to between 71 and 285, and gave Prometheus twice what it needed. For Redis, which is
 nearly all heap, the two are the same. PostgreSQL's figure includes some of its write-ahead log. Two later runs reported
 that as slack: 364 of 1,933 and 438 of 2,065.
@@ -50,7 +51,7 @@ Needs Linux 5.19 with cgroup v2, and root to write to `memory.reclaim`.
 
 ```console
 $ make build
-$ sudo bin/inseam measure /sys/fs/cgroup/system.slice/postgresql.service
+$ sudo bin/refault measure /sys/fs/cgroup/system.slice/postgresql.service
 ```
 
 It takes 10 to 40 minutes with the default horizon of one minute. `-horizon 10s` is faster and counts anything unused
@@ -59,10 +60,10 @@ for 10 seconds as not needed. `-json` prints bytes for scripts.
 ## Measure pods
 
 ```console
-$ make image IMAGE=registry.example.com/inseam:dev PLATFORM=linux/amd64
-$ docker push registry.example.com/inseam:dev    # and set this name in deploy/inseam.yaml
-$ kubectl apply -f deploy/inseam.yaml
-$ kubectl label pod my-pod inseam/measure=true
+$ make image IMAGE=registry.example.com/refault:dev PLATFORM=linux/amd64
+$ docker push registry.example.com/refault:dev    # and set this name in deploy/refault.yaml
+$ kubectl apply -f deploy/refault.yaml
+$ kubectl label pod my-pod refault/measure=true
 ```
 
 The agent measures labelled pods every hour, at most four containers per node at once, and stops while the node itself
@@ -71,15 +72,15 @@ SELinux or AppArmor on host paths may need an exception.
 
 | Metric | Meaning |
 |---|---|
-| `inseam_container_need_bytes` | What the container needs: its fixed memory now and its measured cache |
-| `inseam_container_need_slack_bytes` | Part of the need that could not be tested. The true need may be lower by up to this |
-| `inseam_container_result` | `settled`, `unsettled` (use kept changing, the need is a high estimate) or `constrained` (needs more than it has: raise its limit and measure again) |
-| `inseam_container_returned_bytes_total` | What measuring cost the container: data it had to read again |
+| `refault_container_need_bytes` | What the container needs: its fixed memory now and its measured cache |
+| `refault_container_need_slack_bytes` | Part of the need that could not be tested. The true need may be lower by up to this |
+| `refault_container_result` | `settled`, `unsettled` (use kept changing, the need is a high estimate) or `constrained` (needs more than it has: raise its limit and measure again) |
+| `refault_container_returned_bytes_total` | What measuring cost the container: data it had to read again |
 
 Heap changes between measurements, so size from the highest value over time:
 
 ```promql
-max_over_time(inseam_container_need_bytes[7d]) * 1.15
+max_over_time(refault_container_need_bytes[7d]) * 1.15
 ```
 
 All metrics are per `namespace`, `pod` and `container`, and `/metrics` describes the rest. The pods carry the
@@ -98,7 +99,7 @@ The need is that cache plus everything the kernel cannot take back without swap:
 structures. Unused heap counts as needed, because a limit that ignores it gets the container killed.
 
 Newer kernels evict hot files used through `read()` before cold mapped ones. Small steps never reach the cold data
-then, so inseam evicts everything in front of it at once, if that is within `-burst` (128 MiB), to see whether the
+then, so refault evicts everything in front of it at once, if that is within `-burst` (128 MiB), to see whether the
 mapped files are used. Files used every few minutes are not back yet after such a burst, so for all that is not mapped
 the figure from the rounds before stands. If the burst would be too large, the untested part is reported as slack.
 
@@ -110,24 +111,24 @@ reported as slack too.
 Measuring makes the container read some of its hot data again: between a quarter and 2.7 times its needed cache per
 measurement in these tests. The most was for mapped files and for the case that needs a burst. Prometheus answered as
 fast while measured as unmeasured instances beside it. A round stops evicting when stall time for memory or IO rises by
-more than 5%. inseam never changes a limit, never kills anything and never asks for heap to be swapped out.
+more than 5%. refault never changes a limit, never kills anything and never asks for heap to be swapped out.
 
 ## Limits
 
 - The need covers data used within the horizon. A job that runs once an hour needs more than its measurement says. With
   the limit above, Prometheus took over a minute for its start and a burst of queries over older data, not 5 seconds.
 - New data that is written and never read, such as a write-ahead log, counts as needed until its turn for eviction
-  comes. The kernel's counters do not tell it from data in use, so inseam reports it as slack and does not subtract it.
+  comes. The kernel's counters do not tell it from data in use, so refault reports it as slack and does not subtract it.
   Log from before the measurement is not in the slack.
 - Page cache is charged to the first container that reads a file. A shared file counts for that one only.
-- On a node with swap, a kernel before 6.11 cannot be told to spare the heap, and inseam refuses to measure.
+- On a node with swap, a kernel before 6.11 cannot be told to spare the heap, and refault refuses to measure.
 
 ## Related work
 
 The feedback loop comes from Meta's [Senpai](https://github.com/facebookincubator/senpai) and
 [TMO](https://www.cs.cmu.edu/~dskarlat/publications/tmo_asplos22.pdf), which free memory continuously.
 [Katalyst](https://github.com/kubewharf/katalyst-core), [ebb](https://github.com/rogercoll/ebb) and
-[mem-density](https://github.com/chikato222/mem-density) do that for containers. inseam measures, reports a number to
+[mem-density](https://github.com/chikato222/mem-density) do that for containers. refault measures, reports a number to
 size by, and stops.
 
 ## Development

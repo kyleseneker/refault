@@ -14,7 +14,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/cache"
 
-	"github.com/kyleseneker/inseam/internal/agent"
+	"github.com/kyleseneker/refault/internal/agent"
 )
 
 // resync is how often to look again without a change to a pod, for a cgroup that was not there the last time.

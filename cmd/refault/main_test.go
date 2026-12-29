@@ -12,8 +12,8 @@ func TestCommand(t *testing.T) {
 		args []string
 		want int
 	}{
-		{name: "success", args: []string{"inseam", "version"}},
-		{name: "usage", args: []string{"inseam"}, want: 2},
+		{name: "success", args: []string{"refault", "version"}},
+		{name: "usage", args: []string{"refault"}, want: 2},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

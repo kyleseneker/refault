@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/kyleseneker/inseam/internal/cgroup"
-	"github.com/kyleseneker/inseam/internal/meter"
+	"github.com/kyleseneker/refault/internal/cgroup"
+	"github.com/kyleseneker/refault/internal/meter"
 )
 
 // report is the output of the measure command. Sizes are bytes.
@@ -26,7 +26,7 @@ type report struct {
 }
 
 func measure(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	fs := flag.NewFlagSet("inseam measure", flag.ContinueOnError)
+	fs := flag.NewFlagSet("refault measure", flag.ContinueOnError)
 	cfg, tick := meterFlags(fs)
 	asJSON := fs.Bool("json", false, "print the result as JSON")
 	if err := parse(fs, args, stderr, 1); err != nil {

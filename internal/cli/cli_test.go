@@ -16,12 +16,12 @@ func TestRun(t *testing.T) {
 		code           int
 		stdout, stderr string
 	}{
-		{name: "no command", code: 2, stderr: "inseam measure"},
-		{name: "unknown command", args: []string{"guess"}, code: 2, stderr: "inseam measure"},
+		{name: "no command", code: 2, stderr: "refault measure"},
+		{name: "unknown command", args: []string{"guess"}, code: 2, stderr: "refault measure"},
 		{name: "version", args: []string{"version"}, stdout: "dev\n"},
 		{name: "help", args: []string{"measure", "-h"}, stderr: "-horizon"},
 		{name: "wrong flag", args: []string{"measure", "-depth", "3"}, code: 2, stderr: "-depth"},
-		{name: "failure", args: []string{"measure", t.TempDir()}, code: 1, stderr: "inseam: not a cgroup v2 directory"},
+		{name: "failure", args: []string{"measure", t.TempDir()}, code: 1, stderr: "refault: not a cgroup v2 directory"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kyleseneker/inseam/internal/meter"
+	"github.com/kyleseneker/refault/internal/meter"
 )
 
 // cgroupDir returns files that look like a cgroup with heap and no cache to speak of, which settles without a round.

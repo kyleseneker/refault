@@ -1,10 +1,10 @@
 .DEFAULT_GOAL := build
 
-BIN := bin/inseam
+BIN := bin/refault
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
-LDFLAGS := -s -w -X github.com/kyleseneker/inseam/internal/cli.Version=$(VERSION)
+LDFLAGS := -s -w -X github.com/kyleseneker/refault/internal/cli.Version=$(VERSION)
 CONTAINER ?= $(shell command -v docker || command -v podman)
-IMAGE ?= inseam:dev
+IMAGE ?= refault:dev
 # The platform of the nodes, such as linux/amd64. This machine's architecture when empty.
 PLATFORM ?=
 # Any Linux image with a shell will do. The test binary is static.
@@ -18,7 +18,7 @@ help: ## Show targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
 
 build: ## Build the binary
-	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/inseam
+	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/refault
 
 test: ## Run the unit tests
 	go test -race ./...
@@ -35,7 +35,7 @@ check: lint cover ## Lint and cover
 
 test-kernel: ## Measure workloads of known need on the kernel that runs your containers
 	CGO_ENABLED=0 GOOS=linux go test -c -o bin/knownneed.test ./internal/knownneed
-	$(CONTAINER) run --rm -i --network none --memory 6g $(WRITABLE_CGROUP) -e INSEAM_KERNEL=1 -e TMPDIR=/work -v /work \
+	$(CONTAINER) run --rm -i --network none --memory 6g $(WRITABLE_CGROUP) -e REFAULT_KERNEL=1 -e TMPDIR=/work -v /work \
 		$(TEST_IMAGE) sh -c 'cat > /root/t && chmod +x /root/t && exec /root/t -test.v -test.parallel 11' < bin/knownneed.test
 
 image: ## Build the container image

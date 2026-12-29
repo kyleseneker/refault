@@ -8,7 +8,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/kyleseneker/inseam/internal/cgroup"
+	"github.com/kyleseneker/refault/internal/cgroup"
 )
 
 const (

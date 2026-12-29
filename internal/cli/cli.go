@@ -1,4 +1,4 @@
-// Package cli implements the inseam command.
+// Package cli implements the refault command.
 package cli
 
 import (
@@ -9,17 +9,17 @@ import (
 	"io"
 	"time"
 
-	"github.com/kyleseneker/inseam/internal/meter"
+	"github.com/kyleseneker/refault/internal/meter"
 )
 
 // Version is set at build time.
 var Version = "dev"
 
-const usage = `inseam measures how much memory a cgroup needs.
+const usage = `refault measures how much memory a cgroup needs.
 
-  inseam measure [flags] DIR   measure one cgroup v2 directory and print the result
-  inseam agent [flags]         measure the opted-in pods of this Kubernetes node and export metrics
-  inseam version               print the version
+  refault measure [flags] DIR   measure one cgroup v2 directory and print the result
+  refault agent [flags]         measure the opted-in pods of this Kubernetes node and export metrics
+  refault version               print the version
 
 Run a command with -h for its flags.
 `
@@ -48,7 +48,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case errors.Is(err, errUsage):
 		return 2
 	}
-	fmt.Fprintln(stderr, "inseam:", err)
+	fmt.Fprintln(stderr, "refault:", err)
 	return 1
 }
 

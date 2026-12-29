@@ -7,7 +7,7 @@ import (
 var labels = []string{"namespace", "pod", "container"}
 
 func desc(name, help string, extra ...string) *prometheus.Desc {
-	return prometheus.NewDesc("inseam_container_"+name, help, append(labels[:len(labels):len(labels)], extra...), nil)
+	return prometheus.NewDesc("refault_container_"+name, help, append(labels[:len(labels):len(labels)], extra...), nil)
 }
 
 var (

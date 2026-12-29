@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/kyleseneker/inseam/internal/cgroup"
-	"github.com/kyleseneker/inseam/internal/meter"
+	"github.com/kyleseneker/refault/internal/cgroup"
+	"github.com/kyleseneker/refault/internal/meter"
 )
 
 var errBusy = errors.New("the node is short of memory")

@@ -58,4 +58,4 @@ jobs:
         with:
           persist-credentials: false
       - run: make image CONTAINER=docker
-      - run: docker run --rm inseam:dev version
+      - run: docker run --rm refault:dev version
