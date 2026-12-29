@@ -13,14 +13,15 @@ need the same 100 MiB of page cache on top of their heap (Linux 6.15, sizes in M
 | maps its files | 354 | 354 | 154 | 154 |
 | reads hot files, maps cold ones | 354 | 254 | 154 | 154 |
 | maps hot files, reads cold ones | 354 | 154 | 153 | 154 |
-| holds 150 of heap it never uses again | 504 | 204 | 303 | 304 |
-| streams 4 MiB/s of new data | 353 | 53 | 164, slack 30 | 154 |
-| writes a log at 4 MiB/s, has no cold files | 152 | 52 | 164, slack 35 | 154 |
+| holds 150 of heap it never uses again | 503 | 203 | 303 | 304 |
+| reads hot files at random, each page every third horizon, maps cold ones | 314 | 214 | 245 | 254 |
+| streams 4 MiB/s of new data | 354 | 54 | 164, slack 77 | 154 |
+| writes a log at 4 MiB/s, has no cold files | 152 | 52 | 173 | 154 |
 | is short of memory | 89 | 52 | "constrained" | 154 |
 
-With inseam's figure plus 10% as its memory limit, each of the first eight ran without reading anything back. At 20%
-below their true need, each re-read more than 20 MiB/s. True need is heap, hot data and about 4 MiB for the process
-itself. Slack is what inseam could not test: the need may be lower by up to that.
+With inseam's figure plus 10% as its memory limit, each of the first nine read next to nothing back. At 20%
+below their true need, each re-read more than 5 MiB/s. True need is heap, hot data and about 4 MiB for the process
+itself. Slack is what inseam could not test: the need may be lower by up to that. It varies from run to run.
 `make test-kernel` repeats the measurement on your kernel in about a minute.
 
 Real applications, each under a steady load, with the smallest memory limit that did not slow it down:
@@ -28,7 +29,7 @@ Real applications, each under a steady load, with the smallest memory limit that
 | Application | In use | Working set | inseam, each run | Smallest limit |
 |---|---|---|---|---|
 | PostgreSQL 18, 1.5 GB of data, keys from all over it | 1,828 | 194 | 1,975 to 2,014 | 1,700 |
-| Prometheus 3.5, dashboards over 24 of 48 hours of data | 500 | 500 | 266 to 276 | 274 |
+| Prometheus 3.5, dashboards over 24 of 48 hours of data | 500 | 500 | 266 to 277 | 274 |
 | Redis 8, 500,000 keys | 338 | 338 | 336 to 337 | 354 |
 
 inseam's figure plus 15% worked as a limit for all three. The working set plus 15% did not for PostgreSQL, whose 95th
@@ -97,15 +98,16 @@ The need is that cache plus everything the kernel cannot take back without swap:
 structures. Unused heap counts as needed, because a limit that ignores it gets the container killed.
 
 Newer kernels evict hot files used through `read()` before cold mapped ones. Small steps never reach the cold data
-then, so inseam evicts everything in front of it once, if that is within `-burst` (128 MiB). If it is not, the
-untested part is reported as slack.
+then, so inseam evicts everything in front of it at once, if that is within `-burst` (128 MiB), to see whether the
+mapped files are used. Files used every few minutes are not back yet after such a burst, so for all that is not mapped
+the figure from the rounds before stands. If the burst would be too large, the untested part is reported as slack.
 
 New data queues for eviction behind older data. What arrives during a measurement and may not have had its turn is
 reported as slack too.
 
 ## What it costs
 
-Measuring makes the container read some of its hot data again: between a quarter and 2.6 times its needed cache per
+Measuring makes the container read some of its hot data again: between a quarter and 2.7 times its needed cache per
 measurement in these tests. The most was for mapped files and for the case that needs a burst. Prometheus answered as
 fast while measured as unmeasured instances beside it. A round stops evicting when stall time for memory or IO rises by
 more than 5%. inseam never changes a limit, never kills anything and never asks for heap to be swapped out.
@@ -117,9 +119,6 @@ more than 5%. inseam never changes a limit, never kills anything and never asks 
 - New data that is written and never read, such as a write-ahead log, counts as needed until its turn for eviction
   comes. The kernel's counters do not tell it from data in use, so inseam reports it as slack and does not subtract it.
   Log from before the measurement is not in the slack.
-- Do not raise `-burst` to test a large database. Data that is used every few minutes is not back within a horizon, and
-  drops out of the need. With everything evicted once, inseam reported 841 and 857 MiB and no slack for PostgreSQL,
-  for which 1,445 was already too little.
 - Page cache is charged to the first container that reads a file. A shared file counts for that one only.
 - On a node with swap, a kernel before 6.11 cannot be told to spare the heap, and inseam refuses to measure.
 
