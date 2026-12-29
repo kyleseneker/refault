@@ -1,0 +1,41 @@
+version: "2"
+
+linters:
+  default: standard
+  enable:
+    - dupword
+    - errorlint
+    - gocritic
+    - gocyclo
+    - gosec
+    - intrange
+    - misspell
+    - nolintlint
+    - thelper
+    - unconvert
+  settings:
+    errcheck:
+      exclude-functions:
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln
+    gocyclo:
+      min-complexity: 15
+    gosec:
+      excludes:
+        - G115 # sizes and page counts from the kernel fit
+        - G304 # reads the cgroup that the user names
+  exclusions:
+    rules:
+      - path: _test\.go
+        linters:
+          - errcheck
+          - gocyclo
+          - gosec
+      - path: internal/knownneed/ # a test workload
+        linters:
+          - gosec
+
+formatters:
+  enable:
+    - goimports
