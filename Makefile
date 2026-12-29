@@ -36,7 +36,7 @@ check: lint cover ## Lint and cover
 test-kernel: ## Measure workloads of known need on the kernel that runs your containers
 	CGO_ENABLED=0 GOOS=linux go test -c -o bin/knownneed.test ./internal/knownneed
 	$(CONTAINER) run --rm -i --network none --memory 6g $(WRITABLE_CGROUP) -e INSEAM_KERNEL=1 -e TMPDIR=/work -v /work \
-		$(TEST_IMAGE) sh -c 'cat > /root/t && chmod +x /root/t && exec /root/t -test.v -test.parallel 9' < bin/knownneed.test
+		$(TEST_IMAGE) sh -c 'cat > /root/t && chmod +x /root/t && exec /root/t -test.v -test.parallel 10' < bin/knownneed.test
 
 image: ## Build the container image
 	$(CONTAINER) build $(if $(PLATFORM),--platform $(PLATFORM)) -t $(IMAGE) --build-arg VERSION=$(VERSION) .

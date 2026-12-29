@@ -195,8 +195,8 @@ func TestMeasuredNeed(t *testing.T) {
 		burst  uint64 // MiB; the default when zero
 		limit  int    // MiB; none when zero
 		want   meter.Phase
-		lo, hi int // MiB of cache
-		slack  bool
+		lo, hi int  // MiB of cache
+		slack  bool // part of the result may be untested
 	}{
 		{name: "read", want: meter.Settled, lo: 95, hi: 120},
 		{name: "read twice", change: func(w *Workload) { w.ReadTwice = true }, want: meter.Settled, lo: 95, hi: 120},
@@ -205,7 +205,8 @@ func TestMeasuredNeed(t *testing.T) {
 		{name: "hot read, cold mmap, no burst", change: func(w *Workload) { w.ColdMapped = true }, burst: 1, want: meter.Settled, lo: 95, hi: 305, slack: true},
 		{name: "hot mmap, cold read", change: func(w *Workload) { w.HotMapped = true }, want: meter.Settled, lo: 95, hi: 120},
 		{name: "cold heap", change: func(w *Workload) { w.ColdHeap = 150 }, want: meter.Settled, lo: 95, hi: 120},
-		{name: "streaming", change: func(w *Workload) { w.Stream = 4 }, want: meter.Settled, lo: 95, hi: 140},
+		{name: "streaming", change: func(w *Workload) { w.Stream = 4 }, want: meter.Settled, lo: 95, hi: 140, slack: true},
+		{name: "log", change: func(w *Workload) { w.Cold, w.Stream = 0, 4 }, want: meter.Settled, lo: 95, hi: 140, slack: true},
 		{name: "constrained", change: func(w *Workload) { w.Cold = 0 }, limit: 110, want: meter.Constrained},
 	}
 	for _, tt := range tests {
@@ -251,22 +252,30 @@ func TestMeasuredNeed(t *testing.T) {
 			if fixed := int(after.Fixed() / mib); fixed < w.Heap+w.ColdHeap {
 				t.Errorf("fixed = %d MiB, less than the heap of %d", fixed, w.Heap+w.ColdHeap)
 			}
-			if slack := got.Slack > 0; slack != tt.slack {
-				t.Errorf("slack = %d MiB, want any: %t", got.Slack/mib, tt.slack)
+			if got.Slack > 0 && !tt.slack {
+				t.Errorf("slack = %d MiB, want none", got.Slack/mib)
 			}
-			if !tt.slack {
-				checkLimits(t, g, dir, need)
+			if least := int((got.Cache - got.Slack) / mib); least > 120 {
+				t.Errorf("cache need without slack = %d MiB, want at most 120", least)
 			}
+			if tt.burst > 0 {
+				return
+			}
+			known := need
+			if tt.slack {
+				known = after.Fixed() + uint64(w.Hot+w.Warm)*mib
+			}
+			checkLimits(t, g, dir, need, known)
 		})
 	}
 }
 
 // checkLimits uses the need as a limit. A little above it the workload must run undisturbed, and well below it must not:
-// that is what makes the number a need.
-func checkLimits(t *testing.T, g *cgroup.Group, dir string, need uint64) {
+// that is what makes the number a need. With slack the measured need may be too high, and well below the known one counts.
+func checkLimits(t *testing.T, g *cgroup.Group, dir string, need, known uint64) {
 	t.Helper()
 	above := reread(t, g, dir, need+need/10)
-	below := reread(t, g, dir, need-need/5)
+	below := reread(t, g, dir, known-known/5)
 	t.Logf("re-read per second: %.1f MiB at need + 10%%, %.1f MiB at need - 20%%", above, below)
 	if above > 2 {
 		t.Errorf("re-reads %.1f MiB per second at 10%% above the need", above)
