@@ -12,13 +12,13 @@ need the same 100 MiB of page cache on top of their heap (Linux 6.15, sizes in M
 | reads them twice at the start | 354 | 54 | 153 | 154 |
 | maps its files | 354 | 354 | 154 | 154 |
 | reads hot files, maps cold ones | 354 | 254 | 154 | 154 |
-| maps hot files, reads cold ones | 353 | 153 | 153 | 154 |
+| maps hot files, reads cold ones | 354 | 154 | 153 | 154 |
 | holds 150 of heap it never uses again | 504 | 204 | 303 | 304 |
-| streams 4 MiB/s of new data | 353 | 53 | 168 | 154 |
-| is short of memory | 83 | 52 | "constrained" | 154 |
+| streams 4 MiB/s of new data | 353 | 53 | 164 | 154 |
+| is short of memory | 89 | 52 | "constrained" | 154 |
 
 With inseam's figure plus 10% as its memory limit, each of the first seven ran without reading anything back. At 20%
-below it, each re-read more than 25 MiB/s. True need is heap, hot data and about 4 MiB for the process itself. `make test-kernel`
+below it, each re-read more than 20 MiB/s. True need is heap, hot data and about 4 MiB for the process itself. `make test-kernel`
 repeats the measurement on your kernel in about a minute.
 
 ## Status
