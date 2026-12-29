@@ -1,0 +1,177 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"log/slog"
+	"maps"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/kyleseneker/inseam/internal/cgroup"
+	"github.com/kyleseneker/inseam/internal/meter"
+)
+
+const mib = 1 << 20
+
+// group is a cgroup with 50 MiB of heap and some cache, all of which the workload reads back at once.
+type group struct {
+	mu      sync.Mutex
+	cache   uint64
+	evicted uint64
+	err     error
+}
+
+func (g *group) Read() (cgroup.Sample, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return cgroup.Sample{
+		Time: time.Now(), Current: 50*mib + g.cache, File: g.cache, InactiveFile: g.cache,
+		Evicted: g.evicted, Refaulted: g.evicted,
+	}, g.err
+}
+
+func (g *group) Reclaim(n uint64) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.evicted += n
+	return nil
+}
+
+func config() Config {
+	return Config{Meter: meter.DefaultConfig(), Tick: 5 * time.Second, Every: time.Hour, Parallel: 1, MaxPressure: 0.1}
+}
+
+// newAgent returns an agent for fake groups by directory, and its log.
+func newAgent(groups map[string]*group) (*Agent, *bytes.Buffer) {
+	var log bytes.Buffer
+	a := New(config(), slog.New(slog.NewTextHandler(&log, nil)))
+	a.pressure = func() float64 { return 0 }
+	a.open = func(dir string) (meter.Group, error) {
+		if g := groups[dir]; g != nil {
+			return g, nil
+		}
+		return nil, errors.New("no such cgroup")
+	}
+	return a, &log
+}
+
+func target(id string) Target {
+	return Target{Namespace: "shop", Pod: "cart", Container: "app-" + id, ID: id, Dir: id}
+}
+
+func TestNew(t *testing.T) {
+	a := New(config(), slog.New(slog.DiscardHandler))
+	if _, err := a.open(t.TempDir()); err == nil {
+		t.Error("opened a directory that is not a cgroup")
+	}
+}
+
+func TestSync(t *testing.T) {
+	tests := []struct {
+		name  string
+		syncs [][]Target
+		want  []string // IDs that are tracked at the end
+		log   string
+	}{
+		{name: "new containers", syncs: [][]Target{{target("a"), target("b")}}, want: []string{"a", "b"}},
+		{name: "same again", syncs: [][]Target{{target("a")}, {target("a")}}, want: []string{"a"}},
+		{name: "one ends", syncs: [][]Target{{target("a"), target("b")}, {target("b")}}, want: []string{"b"}},
+		{name: "all end", syncs: [][]Target{{target("a")}, nil}},
+		{name: "no cgroup", syncs: [][]Target{{target("gone"), target("a")}}, want: []string{"a"}, log: "no such cgroup"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				a, log := newAgent(map[string]*group{"a": {}, "b": {}})
+				ctx, stop := context.WithCancel(t.Context())
+				for _, targets := range tt.syncs {
+					a.Sync(ctx, targets)
+					synctest.Wait()
+				}
+				if got := slices.Sorted(maps.Keys(a.containers)); !slices.Equal(got, tt.want) {
+					t.Errorf("tracks %v, want %v", got, tt.want)
+				}
+				stop()
+				a.Wait()
+				if !strings.Contains(log.String(), tt.log) {
+					t.Errorf("log = %s, want %q", log, tt.log)
+				}
+			})
+		})
+	}
+}
+
+func TestTrack(t *testing.T) {
+	tests := []struct {
+		name     string
+		groups   map[string]*group
+		pressure func(since time.Duration) float64
+		after    time.Duration
+		finished []string // containers with a result by then
+		log      string
+	}{
+		{name: "measures one after the other", groups: map[string]*group{"a": {cache: 100 * mib}, "b": {cache: 100 * mib}},
+			after: 8 * time.Minute, finished: []string{"a"}, log: "result=settled"},
+		{name: "measures all in the end", groups: map[string]*group{"a": {cache: 100 * mib}, "b": {cache: 100 * mib}},
+			after: 30 * time.Minute, finished: []string{"a", "b"}},
+		{name: "waits for a calm node", groups: map[string]*group{"a": {}},
+			pressure: func(time.Duration) float64 { return 0.5 }, after: 30 * time.Minute},
+		{name: "stops when the node gets busy and tries again", groups: map[string]*group{"a": {cache: 100 * mib}},
+			pressure: func(d time.Duration) float64 {
+				if d > 2*time.Minute && d < 5*time.Minute {
+					return 0.5
+				}
+				return 0
+			}, after: 30 * time.Minute, finished: []string{"a"}, log: "the node is short of memory"},
+		{name: "reports a failure", groups: map[string]*group{"a": {err: errors.New("cgroup is gone")}},
+			after: time.Minute, log: "cgroup is gone"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				a, log := newAgent(tt.groups)
+				began := time.Now()
+				if tt.pressure != nil {
+					a.pressure = func() float64 { return tt.pressure(time.Since(began)) }
+				}
+				ctx, stop := context.WithCancel(t.Context())
+				for _, id := range slices.Sorted(maps.Keys(tt.groups)) {
+					a.Sync(ctx, append(tracked(a), target(id)))
+					synctest.Wait() // so that the first in line is the first by name
+				}
+				time.Sleep(tt.after)
+				var got []string
+				for _, id := range slices.Sorted(maps.Keys(a.containers)) {
+					c := a.containers[id]
+					c.mu.Lock()
+					if c.result.Phase == meter.Settled {
+						got = append(got, id)
+					}
+					c.mu.Unlock()
+				}
+				if !slices.Equal(got, tt.finished) {
+					t.Errorf("finished %v, want %v", got, tt.finished)
+				}
+				stop()
+				a.Wait()
+				if !strings.Contains(log.String(), tt.log) {
+					t.Errorf("log = %s, want %q", log, tt.log)
+				}
+			})
+		})
+	}
+}
+
+func tracked(a *Agent) []Target {
+	var targets []Target
+	for _, c := range a.containers {
+		targets = append(targets, c.Target)
+	}
+	return targets
+}

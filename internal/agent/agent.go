@@ -1,0 +1,183 @@
+// Package agent keeps the memory need of the containers on a node measured and exports it.
+package agent
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/kyleseneker/inseam/internal/cgroup"
+	"github.com/kyleseneker/inseam/internal/meter"
+)
+
+var errBusy = errors.New("the node is short of memory")
+
+// Target is a container to measure.
+type Target struct {
+	Namespace, Pod, Container string
+	ID                        string // unique to this run of the container
+	Dir                       string // its cgroup
+}
+
+// Config sets how the agent spreads measurements over the node.
+type Config struct {
+	Meter meter.Config
+	// Tick is the time between two samples of a container under measurement.
+	Tick time.Duration
+	// Every is the time between two measurements of a container.
+	Every time.Duration
+	// Parallel is the number of containers under measurement at once.
+	Parallel int
+	// MaxPressure is the share of time that tasks on the node may wait for memory before measurements stop.
+	MaxPressure float64
+}
+
+// Agent measures the containers that Sync names.
+type Agent struct {
+	cfg      Config
+	log      *slog.Logger
+	open     func(dir string) (meter.Group, error)
+	pressure func() float64
+	slots    chan struct{}
+	running  sync.WaitGroup
+
+	mu         sync.Mutex
+	containers map[string]*container
+}
+
+// New returns an agent that measures nothing yet.
+func New(cfg Config, log *slog.Logger) *Agent {
+	return &Agent{
+		cfg:        cfg,
+		log:        log,
+		open:       func(dir string) (meter.Group, error) { return cgroup.Open(dir) },
+		pressure:   cgroup.NodePressure,
+		slots:      make(chan struct{}, cfg.Parallel),
+		containers: map[string]*container{},
+	}
+}
+
+// container is a target and what is known about it.
+type container struct {
+	Target
+	group meter.Group
+	stop  context.CancelFunc
+
+	mu       sync.Mutex
+	current  meter.Status // the measurement under way, or the last one
+	result   meter.Status // the last one that finished
+	evicted  uint64       // totals of the measurements before the current one
+	returned uint64
+}
+
+// Sync starts to track the targets that are new and stops tracking all others. Tracking ends with ctx.
+func (a *Agent) Sync(ctx context.Context, targets []Target) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	wanted := make(map[string]bool, len(targets))
+	for _, t := range targets {
+		wanted[t.ID] = true
+		if a.containers[t.ID] != nil {
+			continue
+		}
+		log := a.log.With("namespace", t.Namespace, "pod", t.Pod, "container", t.Container)
+		g, err := a.open(t.Dir)
+		if err != nil {
+			log.Warn("cannot measure", "error", err)
+			continue
+		}
+		ctx, stop := context.WithCancel(ctx)
+		c := &container{Target: t, group: g, stop: stop}
+		a.containers[t.ID] = c
+		a.running.Go(func() { a.track(ctx, c, log) })
+	}
+	for id, c := range a.containers {
+		if !wanted[id] {
+			c.stop()
+			delete(a.containers, id)
+		}
+	}
+}
+
+// Wait returns once all tracking has ended.
+func (a *Agent) Wait() { a.running.Wait() }
+
+// track measures c again and again until ctx is done.
+func (a *Agent) track(ctx context.Context, c *container, log *slog.Logger) {
+	for a.turn(ctx) {
+		status, err := a.measure(ctx, c)
+		<-a.slots
+		pause := a.cfg.Every
+		switch {
+		case err == nil:
+			log.Info("measured", "result", status.Phase, "cache", status.Cache, "slack", status.Slack,
+				"evicted", status.Evicted, "returned", status.Returned, "rounds", status.Rounds)
+		case errors.Is(err, errBusy):
+			pause = a.cfg.Meter.Horizon
+			log.Info("measurement stopped", "reason", err)
+		case ctx.Err() == nil:
+			log.Warn("measurement failed", "error", err)
+		}
+		if !sleep(ctx, pause) {
+			return
+		}
+	}
+}
+
+// turn waits until the node has memory to spare and fewer than Parallel measurements run. It takes a slot.
+func (a *Agent) turn(ctx context.Context) bool {
+	for a.pressure() > a.cfg.MaxPressure {
+		if !sleep(ctx, a.cfg.Tick) {
+			return false
+		}
+	}
+	select {
+	case a.slots <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func (a *Agent) measure(ctx context.Context, c *container) (meter.Status, error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	c.begin()
+	return meter.Run(ctx, c.group, a.cfg.Meter, a.cfg.Tick, func(_ cgroup.Sample, s meter.Status) {
+		c.update(s)
+		if a.pressure() > a.cfg.MaxPressure {
+			cancel(errBusy)
+		}
+	})
+}
+
+func (c *container) begin() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.evicted += c.current.Evicted
+	c.returned += c.current.Returned
+	c.current = meter.Status{}
+}
+
+func (c *container) update(s meter.Status) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.current = s
+	if s.Phase.Done() {
+		c.result = s
+	}
+}
+
+// sleep reports whether it slept for all of d and was not cut short by ctx.
+func sleep(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
