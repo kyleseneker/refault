@@ -68,7 +68,7 @@ func (r report) print(w io.Writer, cfg *meter.Config) error {
 	}
 	slack := ""
 	if r.Slack > 0 {
-		slack = fmt.Sprintf(" (up to %d MiB of it untested; a larger -burst tests it)", mib(r.Slack))
+		slack = fmt.Sprintf(" (up to %d MiB of it untested)", mib(r.Slack))
 	}
 	_, err := fmt.Fprintf(w, `need: %d MiB%s
   %6d MiB heap and other fixed memory

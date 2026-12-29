@@ -77,7 +77,7 @@ cost: 56 MiB read back after eviction
 		want string
 	}{
 		{name: "settled", r: r, want: "need: 154 MiB\n" + rest},
-		{name: "partly untested", r: untested, want: "need: 154 MiB (up to 20 MiB of it untested; a larger -burst tests it)\n" + rest},
+		{name: "partly untested", r: untested, want: "need: 154 MiB (up to 20 MiB of it untested)\n" + rest},
 		{name: "constrained", r: constrained, want: "need: more than the 154 MiB in use; it is already short of memory\n"},
 	}
 	for _, tt := range tests {

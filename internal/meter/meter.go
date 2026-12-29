@@ -7,6 +7,7 @@ package meter
 
 import (
 	"context"
+	"math"
 	"slices"
 	"time"
 
@@ -108,6 +109,8 @@ type Meter struct {
 	dug       bool     // a burst has found nothing cold
 	held      []uint64 // cache at the end of each round
 
+	ahead  float64 // bytes to evict until all that was in the cache at the start has been offered; below zero once past it
+	added  float64 // bytes of new data since the start, which queue behind that
 	inflow float64 // bytes per second of cache that is new, not read back
 	reread float64 // bytes per second read back before the first eviction
 	stall  float64 // share of time stalled before the first eviction
@@ -144,7 +147,9 @@ func (m *Meter) baseline(s cgroup.Sample) {
 	elapsed := s.Time.Sub(m.mark.Time).Seconds()
 	reread := float64(s.Refaulted - m.mark.Refaulted)
 	m.reread = reread / elapsed
-	m.inflow = max(0, float64(s.Cache())-float64(m.mark.Cache())) / elapsed
+	m.ahead = float64(m.mark.Cache()) - float64(s.Evicted-m.mark.Evicted)
+	m.added = max(0, float64(s.Cache())-float64(m.mark.Cache()))
+	m.inflow = m.added / elapsed
 	m.stall = stallShare(m.mark, s)
 	switch {
 	case reread > minCache && reread > constrainedShare*float64(s.Cache()):
@@ -182,10 +187,24 @@ func front(s cgroup.Sample) uint64 { return s.Cache() - min(s.Mapped, s.Cache())
 
 // hidden is the mapped data that the bounces so far say nothing about, because none of it was evicted.
 func (m *Meter) hidden(s cgroup.Sample) uint64 {
-	if m.mapped || m.dug || s.Mapped < minCache || float64(s.Mapped) < hiddenShare*float64(s.Cache()) {
+	if m.mapped || m.dug {
 		return 0
 	}
-	return min(s.Mapped, s.Cache())
+	return worthTesting(float64(s.Mapped), s)
+}
+
+// waiting is the new data, such as a log, that counts as used only because it queues behind all that was there before.
+//
+// Evicting everything to reach it does not pay. Of data used every few minutes, as in a database, so little is back
+// within a horizon that the need would come out far too low.
+func (m *Meter) waiting(s cgroup.Sample) uint64 { return worthTesting(m.added+min(0, m.ahead), s) }
+
+// worthTesting is the part of the cache that n bytes make up, or zero if they are too few to cast doubt on a result.
+func worthTesting(n float64, s cgroup.Sample) uint64 {
+	if n < max(minCache, hiddenShare*float64(s.Cache())) {
+		return 0
+	}
+	return min(uint64(n), s.Cache())
 }
 
 // evict spreads the round's target over a part of the horizon, or evicts it at once when digging.
@@ -212,7 +231,10 @@ func (m *Meter) judge(s cgroup.Sample) {
 	reread := float64(s.Refaulted - m.round.Refaulted)
 	shrunk := float64(m.round.Cache()) - float64(s.Cache())
 	returned := max(0, reread-m.reread*elapsed)
-	m.inflow = max(0, evicted-reread-shrunk) / elapsed
+	added := max(0, evicted-reread-shrunk)
+	m.inflow = added / elapsed
+	m.added += added
+	m.ahead -= evicted
 	m.status.Evicted += uint64(evicted)
 	m.status.Returned += uint64(returned)
 	m.held = append(m.held, s.Cache())
@@ -223,6 +245,7 @@ func (m *Meter) judge(s cgroup.Sample) {
 		share = min(1, returned/lost)
 	}
 	if m.digging && !m.overspent {
+		m.ahead = math.Inf(-1)
 		// The hot data in front returns by design. What matters is whether the step behind it did.
 		if m.dug = shrunk < m.cfg.Returned*m.cfg.MaxStep*float64(m.round.Cache()); !m.dug {
 			share = 0
@@ -277,7 +300,7 @@ func (m *Meter) next(s cgroup.Sample) {
 func (m *Meter) finish(p Phase, s cgroup.Sample) {
 	m.status.Phase, m.status.Cache, m.status.Finished = p, s.Cache(), s.Time
 	if p == Settled {
-		m.status.Slack = m.hidden(s)
+		m.status.Slack = min(m.hidden(s)+m.waiting(s), s.Cache())
 	}
 }
 

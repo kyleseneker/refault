@@ -22,6 +22,7 @@ type chunk struct {
 	mapped   bool
 	resident bool
 	used     time.Time
+	loaded   time.Time
 }
 
 // sim is a cgroup whose kernel evicts chunks in the order that victim prefers.
@@ -50,6 +51,9 @@ func mappedLast(a, b *chunk) int {
 	return -1
 }
 
+// firstIn is the multi-generational LRU for data used through read() a few times at most: use does not move it back.
+func firstIn(a, b *chunk) int { return a.loaded.Compare(b.loaded) }
+
 func newSim(sizes map[time.Duration]int) *sim {
 	k := &sim{now: time.Unix(1000, 0), heap: 50 * mib, victim: oldest}
 	for period, n := range sizes {
@@ -77,7 +81,7 @@ func (k *sim) evict(n int) {
 func (k *sim) advance(d time.Duration) {
 	k.now = k.now.Add(d)
 	for range int(float64(k.inflow) * d.Seconds()) {
-		k.chunks = append(k.chunks, &chunk{resident: true, used: k.now})
+		k.chunks = append(k.chunks, &chunk{resident: true, used: k.now, loaded: k.now})
 	}
 	for _, c := range k.chunks {
 		if c.period == 0 || k.now.Sub(c.used) < c.period {
@@ -85,7 +89,7 @@ func (k *sim) advance(d time.Duration) {
 		}
 		c.used = k.now
 		if !c.resident {
-			c.resident = true
+			c.resident, c.loaded = true, k.now
 			k.count.Refaulted += mib
 			k.count.IOStall += k.perFault
 			if c.mapped {
@@ -138,7 +142,10 @@ func TestStep(t *testing.T) {
 		{name: "no cache", want: Settled},
 		{name: "new data streams through", sizes: map[time.Duration]int{s: 200, 0: 300},
 			setup: func(k *sim, _ *Config) { k.inflow = 1 },
-			want:  Settled, lo: 195, hi: 320, returned: 200},
+			want:  Settled, lo: 195, hi: 320, slack: 142, returned: 200},
+		{name: "a log behind the data", sizes: map[time.Duration]int{30 * s: 2000},
+			setup: func(k *sim, _ *Config) { k.victim, k.inflow = firstIn, 2 },
+			want:  Settled, lo: 2500, hi: 2600, slack: 570, returned: 1000},
 		{name: "a job slower than the horizon", sizes: map[time.Duration]int{s: 100, 600 * s: 300},
 			want: Unsettled, lo: 300, hi: 400, returned: 2000},
 		{name: "already short of memory", sizes: map[time.Duration]int{5 * s: 300},
