@@ -23,6 +23,7 @@ import (
 const (
 	root        = "/sys/fs/cgroup"
 	workloadEnv = "INSEAM_WORKLOAD"
+	cgroupEnv   = "INSEAM_CGROUP"
 	tick        = 200 * time.Millisecond
 )
 
@@ -30,6 +31,10 @@ func TestMain(m *testing.M) {
 	if spec := os.Getenv(workloadEnv); spec != "" {
 		var w Workload
 		err := json.Unmarshal([]byte(spec), &w)
+		if err == nil {
+			// Docker denies clone3, which could start the process in its cgroup.
+			err = os.WriteFile(filepath.Join(os.Getenv(cgroupEnv), "cgroup.procs"), []byte("0"), 0)
+		}
 		if err == nil {
 			err = w.Run(context.Background(), func() { fmt.Println("ready") })
 		}
@@ -84,20 +89,15 @@ func start(t *testing.T, w Workload) string {
 	if err := os.WriteFile(filepath.Join(dir, "memory.swap.max"), []byte("0"), 0); err != nil && !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
 	}
-	fd, err := syscall.Open(dir, syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = syscall.Close(fd) }()
 	w.Dir = t.TempDir()
 	spec, err := json.Marshal(w)
 	if err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command("/proc/self/exe")
-	cmd.Env = append(os.Environ(), workloadEnv+"="+string(spec), "GOMAXPROCS=1")
+	cmd.Env = append(os.Environ(), workloadEnv+"="+string(spec), cgroupEnv+"="+dir, "GOMAXPROCS=1")
 	cmd.Stderr = os.Stderr
-	cmd.SysProcAttr = &syscall.SysProcAttr{UseCgroupFD: true, CgroupFD: fd, Pdeathsig: syscall.SIGKILL}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
