@@ -43,7 +43,8 @@ for 10 seconds as not needed. `-json` prints bytes for scripts.
 ## Measure pods
 
 ```console
-$ make image IMAGE=registry.example.com/inseam:dev    # push it and set its name in deploy/inseam.yaml
+$ make image IMAGE=registry.example.com/inseam:dev PLATFORM=linux/amd64
+$ docker push registry.example.com/inseam:dev    # and set this name in deploy/inseam.yaml
 $ kubectl apply -f deploy/inseam.yaml
 $ kubectl label pod my-pod inseam/measure=true
 ```
@@ -65,7 +66,8 @@ Heap changes between measurements, so size from the highest value over time:
 max_over_time(inseam_container_need_bytes[7d]) * 1.15
 ```
 
-All metrics are per `namespace`, `pod` and `container`, and `/metrics` describes the rest.
+All metrics are per `namespace`, `pod` and `container`, and `/metrics` describes the rest. The pods carry the
+`prometheus.io/scrape` annotations. With the Prometheus Operator, point a PodMonitor at the port `metrics`.
 
 ## How it works
 
@@ -105,4 +107,11 @@ size by, and stops.
 
 ## Development
 
-`make check` lints and requires full unit-test coverage. `make test-kernel` needs Podman. `make help` lists the rest.
+`make check` lints and requires full unit-test coverage. `make help` lists the rest.
+
+The image and `make test-kernel` need Docker or Podman. Make takes the first it finds, or the one in `CONTAINER`. The
+kernel test needs Docker 28 or later, not rootless, or Podman.
+
+## License
+
+[Apache 2.0](LICENSE)
