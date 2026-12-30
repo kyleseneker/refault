@@ -107,7 +107,7 @@ type Meter struct {
 	digging   bool     // this round is a burst
 	overspent bool     // this round went over the stall budget
 	regrown   uint64   // bytes that were mapped again this round
-	bounces   int      // bounces in a row
+	bounces   float64  // bounces in a row, of which those that stalls cut short count for less
 	mapped    bool     // mapped data was among what returned since the last round that was not a bounce
 	dug       bool     // a burst has found nothing cold
 	missed    bool     // the last burst has evicted no mapped data
@@ -283,7 +283,11 @@ func (m *Meter) judge(s cgroup.Sample) {
 	switch {
 	case untested:
 	case share >= m.cfg.Returned:
-		m.bounced(viaMapping >= returned/2)
+		tested := 1.0
+		if m.overspent {
+			tested = min(1, evicted/float64(m.target))
+		}
+		m.bounced(tested, viaMapping >= returned/2)
 	default:
 		m.progressed(share)
 	}
@@ -293,9 +297,10 @@ func (m *Meter) judge(s cgroup.Sample) {
 	m.next(s)
 }
 
-// bounced notes a round in which most of what was evicted returned, through a mapping or not.
-func (m *Meter) bounced(mapped bool) {
-	m.bounces++
+// bounced notes a round in which most of what was evicted returned, through a mapping or not. The little that a round
+// evicts before stalls stop it may be hot data in front of cold, so it counts by the share of its target that it tested.
+func (m *Meter) bounced(tested float64, mapped bool) {
+	m.bounces += tested
 	m.mapped = m.mapped || mapped
 	m.step = max(m.step/2, m.cfg.MinStep)
 }
@@ -307,14 +312,14 @@ func (m *Meter) progressed(share float64) {
 		m.step = min(m.step*2, m.cfg.MaxStep)
 	}
 	if m.digging {
-		m.bounces = m.cfg.Confirm - 1 // the next bounce means the same, so dig again without waiting for more
+		m.bounces = float64(m.cfg.Confirm - 1) // the next bounce means the same, so dig again without waiting for more
 	}
 }
 
 // next begins another round or ends the measurement.
 func (m *Meter) next(s cgroup.Sample) {
 	last := m.status.Rounds >= m.cfg.MaxRounds
-	switch settled := m.bounces >= m.cfg.Confirm || s.Cache() < minCache; {
+	switch settled := m.bounces >= float64(m.cfg.Confirm) || s.Cache() < minCache; {
 	case settled && !last && !m.missed && m.hidden(s) > 0 && front(s) <= m.cfg.Burst:
 		m.dig(s)
 	case settled:
