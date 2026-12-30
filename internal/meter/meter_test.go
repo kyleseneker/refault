@@ -158,7 +158,7 @@ func TestStep(t *testing.T) {
 		setup    func(*sim, *Config)
 		want     Phase
 		lo, hi   uint64 // MiB of cache
-		slack    uint64 // MiB
+		slack    Slack  // MiB
 		returned uint64 // most MiB that the measurement may cost
 	}{
 		{name: "hot, warm and cold", sizes: map[time.Duration]int{s: 100, 20 * s: 100, 0: 400},
@@ -169,19 +169,19 @@ func TestStep(t *testing.T) {
 		{name: "no cache", want: Settled},
 		{name: "new data streams through", sizes: map[time.Duration]int{s: 200, 0: 300},
 			setup: func(k *sim, _ *Config) { k.inflow = 1 },
-			want:  Settled, lo: 195, hi: 320, slack: 113, returned: 200},
+			want:  Settled, lo: 195, hi: 320, slack: Slack{New: 113}, returned: 200},
 		{name: "new data faster than the first evictions", sizes: map[time.Duration]int{s: 100, 0: 200},
 			setup: func(k *sim, _ *Config) { k.inflow = 4 },
-			want:  Settled, lo: 340, hi: 345, slack: 240, returned: 200},
+			want:  Settled, lo: 340, hi: 345, slack: Slack{New: 240}, returned: 200},
 		{name: "new data under a limit", sizes: map[time.Duration]int{s: 10, 0: 590},
 			setup: func(k *sim, _ *Config) { k.inflow, k.limit = 4, 600 },
-			want:  Settled, lo: 250, hi: 300, slack: 300},
+			want:  Settled, lo: 250, hi: 300, slack: Slack{New: 300}},
 		{name: "new data that fills the limit within a horizon", sizes: map[time.Duration]int{s: 10, 0: 590},
 			setup: func(k *sim, _ *Config) { k.inflow, k.limit = 16, 600 },
-			want:  Settled, lo: 600, hi: 600, slack: 600},
+			want:  Settled, lo: 600, hi: 600, slack: Slack{New: 600}},
 		{name: "a burst of new data between two rounds", sizes: map[time.Duration]int{s: 100},
 			setup: func(k *sim, _ *Config) { k.bursts = map[time.Duration]int{90 * s: 30} },
-			want:  Settled, lo: 130, hi: 130, slack: 30, returned: 100},
+			want:  Settled, lo: 130, hi: 130, slack: Slack{Room: 30}, returned: 100},
 		{name: "bursts of new data three horizons apart", sizes: map[time.Duration]int{s: 100, 0: 200},
 			setup: func(k *sim, _ *Config) {
 				k.bursts = map[time.Duration]int{}
@@ -192,7 +192,7 @@ func TestStep(t *testing.T) {
 			want: Unsettled, lo: 130, hi: 130, returned: 300},
 		{name: "a log behind the data", sizes: map[time.Duration]int{30 * s: 2000},
 			setup: func(k *sim, _ *Config) { k.victim, k.inflow = firstIn, 2 },
-			want:  Settled, lo: 2500, hi: 2600, slack: 570, returned: 1000},
+			want:  Settled, lo: 2500, hi: 2600, slack: Slack{New: 570}, returned: 1000},
 		{name: "a job slower than the horizon", sizes: map[time.Duration]int{s: 100, 600 * s: 300},
 			want: Unsettled, lo: 300, hi: 400, returned: 2000},
 		{name: "already short of memory", sizes: map[time.Duration]int{5 * s: 300},
@@ -218,21 +218,27 @@ func TestStep(t *testing.T) {
 			want:  Unsettled, lo: 250, hi: 300},
 		{name: "new data in a database", sizes: map[time.Duration]int{s: 20, 180 * s: 300, 0: 60},
 			setup: func(k *sim, _ *Config) { spread(k); k.inflow = 2 },
-			want:  Settled, lo: 320, hi: 740, slack: 411, returned: 350},
+			want:  Settled, lo: 320, hi: 740, slack: Slack{New: 411}, returned: 350},
 		{name: "new data while other jobs keep the disk busy", sizes: map[time.Duration]int{s: 100, 0: 200},
 			setup: func(k *sim, _ *Config) { k.inflow, k.busy = 4, 10*time.Minute },
-			want:  Settled, lo: 340, hi: 345, slack: 240, returned: 200},
+			want:  Settled, lo: 340, hi: 345, slack: Slack{New: 240}, returned: 200},
 		{name: "cold data behind hot data", sizes: map[time.Duration]int{s: 100, 0: 200}, setup: mapped(idle),
 			want: Settled, lo: 100, hi: 120, returned: 600},
 		{name: "cold data behind more hot data than the burst", sizes: map[time.Duration]int{s: 100, 0: 200},
 			setup: func(k *sim, c *Config) { mapped(idle)(k, c); c.Burst = 50 * mib },
-			want:  Settled, lo: 300, hi: 300, slack: 200, returned: 100},
+			want:  Settled, lo: 300, hi: 300, slack: Slack{Mapped: 200}, returned: 100},
 		{name: "a kernel that evicts less than asked", sizes: map[time.Duration]int{s: 100, 0: 200},
 			setup: func(k *sim, c *Config) { mapped(idle)(k, c); k.most = 130 },
 			want:  Settled, lo: 100, hi: 120, returned: 1000},
 		{name: "a kernel that never gets to the cold data", sizes: map[time.Duration]int{s: 100, 0: 200},
 			setup: func(k *sim, c *Config) { mapped(idle)(k, c); k.most = 100 },
-			want:  Settled, lo: 300, hi: 300, slack: 200, returned: 200},
+			want:  Settled, lo: 300, hi: 300, slack: Slack{Mapped: 200}, returned: 200},
+		{name: "a burst beside cold data that is out of reach", sizes: map[time.Duration]int{s: 150, 0: 200},
+			setup: func(k *sim, c *Config) { mapped(idle)(k, c); k.bursts = map[time.Duration]int{90 * s: 60} },
+			want:  Settled, lo: 410, hi: 410, slack: Slack{Mapped: 200, Room: 60}, returned: 200},
+		{name: "a burst in a steady stream", sizes: map[time.Duration]int{s: 100},
+			setup: func(k *sim, _ *Config) { k.inflow, k.bursts = 1, map[time.Duration]int{90 * s: 60} },
+			want:  Settled, lo: 220, hi: 222, slack: Slack{New: 53, Room: 60}, returned: 200},
 		{name: "everything mapped", sizes: map[time.Duration]int{s: 100, 0: 200}, setup: mapped(func(*chunk) bool { return true }),
 			want: Settled, lo: 100, hi: 120, returned: 100},
 		{name: "everything mapped, on fast storage", sizes: map[time.Duration]int{s: 100, 0: 200},
@@ -268,8 +274,11 @@ func TestStep(t *testing.T) {
 			if got.Cache < tt.lo*mib || got.Cache > tt.hi*mib {
 				t.Errorf("cache = %d MiB, want %d to %d (%d rounds)", got.Cache/mib, tt.lo, tt.hi, got.Rounds)
 			}
-			if got.Slack != tt.slack*mib {
-				t.Errorf("slack = %d MiB, want %d", got.Slack/mib, tt.slack)
+			if slack := (Slack{got.Slack.Mapped / mib, got.Slack.New / mib, got.Slack.Room / mib}); slack != tt.slack {
+				t.Errorf("slack = %+v MiB, want %+v", slack, tt.slack)
+			}
+			if got.Slack.Total() > got.Cache {
+				t.Errorf("slack = %d MiB of %d", got.Slack.Total()/mib, got.Cache/mib)
 			}
 			if got.Returned > tt.returned*mib {
 				t.Errorf("cost %d MiB of re-reading, want at most %d", got.Returned/mib, tt.returned)

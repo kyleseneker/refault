@@ -308,9 +308,11 @@ func TestMeasuredNeed(t *testing.T) {
 			}
 			after := read(t, g)
 			need := got.Need(after)
-			t.Logf("in use %d, working set %d -> need %d, slack %d MiB (cache %d, known %d); %s, %d rounds, %s; evicted %d, returned %d",
-				before.Current/mib, before.WorkingSet()/mib, need/mib, got.Slack/mib, got.Cache/mib, uses,
-				got.Phase, got.Rounds, time.Since(began).Round(time.Second), got.Evicted/mib, got.Returned/mib)
+			t.Logf("in use %d, working set %d -> need %d, slack %d MiB (cache %d, known %d); %s, %d rounds, %s; evicted %d, returned %d; "+
+				"slack: mapped %d, new %d, room %d",
+				before.Current/mib, before.WorkingSet()/mib, need/mib, got.Slack.Total()/mib, got.Cache/mib, uses,
+				got.Phase, got.Rounds, time.Since(began).Round(time.Second), got.Evicted/mib, got.Returned/mib,
+				got.Slack.Mapped/mib, got.Slack.New/mib, got.Slack.Room/mib)
 			if got.Phase != tt.want && (!tt.either || got.Phase != meter.Unsettled) {
 				t.Fatalf("phase = %s, want %s", got.Phase, tt.want)
 			}
@@ -327,10 +329,10 @@ func TestMeasuredNeed(t *testing.T) {
 			if cache := int(got.Cache / mib); cache < tt.lo || cache > tt.hi {
 				wrong = append(wrong, fmt.Sprintf("cache need = %d MiB, want %d to %d", cache, tt.lo, tt.hi))
 			}
-			if got.Slack > 0 && !tt.slack {
-				wrong = append(wrong, fmt.Sprintf("slack = %d MiB, want none", got.Slack/mib))
+			if got.Slack.Total() > 0 && !tt.slack {
+				wrong = append(wrong, fmt.Sprintf("slack = %d MiB, want none", got.Slack.Total()/mib))
 			}
-			if least := int((got.Cache - got.Slack) / mib); least > uses+30 && got.Phase == meter.Settled {
+			if least := int((got.Cache - got.Slack.Total()) / mib); least > uses+30 && got.Phase == meter.Settled {
 				wrong = append(wrong, fmt.Sprintf("cache need without slack = %d MiB, want at most %d", least, uses+30))
 			}
 			if tt.burst == 0 {
