@@ -486,13 +486,21 @@ func reread(t *testing.T, g *cgroup.Group, dir string, limit uint64, window time
 
 func setLimit(t *testing.T, dir string, bytes uint64) {
 	t.Helper()
-	// The os package opens it with O_NONBLOCK. Since Linux 6.16 such a limit does not take effect until the next allocation.
-	fd, err := syscall.Open(filepath.Join(dir, "memory.max"), syscall.O_WRONLY|syscall.O_CLOEXEC, 0)
-	if err != nil {
-		t.Fatal(err)
+	for range 100 {
+		// The os package opens it with O_NONBLOCK. Since Linux 6.16 such a limit does not take effect until the next allocation.
+		fd, err := syscall.Open(filepath.Join(dir, "memory.max"), syscall.O_WRONLY|syscall.O_CLOEXEC, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = syscall.Write(fd, []byte(strconv.FormatUint(bytes, 10)))
+		_ = syscall.Close(fd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A signal, such as those of the Go runtime, has the same effect without an error.
+		if counter(filepath.Join(dir, "memory.current"), "") <= bytes {
+			return
+		}
 	}
-	defer func() { _ = syscall.Close(fd) }()
-	if _, err := syscall.Write(fd, []byte(strconv.FormatUint(bytes, 10))); err != nil {
-		t.Fatal(err)
-	}
+	t.Fatalf("still uses more than its limit of %d MiB", bytes/mib)
 }
