@@ -145,6 +145,11 @@ func (g *Group) stall(name string) (time.Duration, error) {
 	return d, err
 }
 
+// Poll reads a pressure file only so that the kernel adds up what tasks have waited since it was last read. For that it
+// takes the average over the CPUs on which tasks ran or waited. A task that always waits but moves between CPUs shows as
+// less, down to one part in as many as it was on. The shorter the time since the last read, the fewer those are.
+func (g *Group) Poll() { _, _ = os.ReadFile(filepath.Join(g.dir, "io.pressure")) }
+
 // Reclaim asks the kernel to take back up to n bytes of cache, never heap. Getting less than n is not an error.
 func (g *Group) Reclaim(n uint64) error {
 	if g.fileOnly {

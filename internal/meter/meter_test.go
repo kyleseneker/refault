@@ -417,6 +417,7 @@ type group struct {
 	*sim
 	readErr, reclaimErr error
 	goneErr             error // from reading it once something was evicted
+	polls               *int
 }
 
 func (g group) Read() (cgroup.Sample, error) {
@@ -428,6 +429,8 @@ func (g group) Read() (cgroup.Sample, error) {
 	}
 	return g.sample(), g.readErr
 }
+
+func (g group) Poll() { *g.polls++ }
 
 func (g group) Reclaim(n uint64) error {
 	g.evict(int(n / mib))
@@ -462,7 +465,7 @@ func TestRun(t *testing.T) {
 				ctx, cancel := context.WithCancelCause(t.Context())
 				defer cancel(nil)
 				g := tt.group
-				g.sim = newSim(map[time.Duration]int{s: 100, 0: tt.cold})
+				g.sim, g.polls = newSim(map[time.Duration]int{s: 100, 0: tt.cold}), new(int)
 				g.now = time.Now()
 				began, steps, atStop := g.now, 0, uint64(0)
 				stop := func() {
@@ -486,6 +489,9 @@ func TestRun(t *testing.T) {
 				got, err := Run(ctx, g, DefaultConfig(), 2*s, progress)
 				if got.Phase != tt.want || !errors.Is(err, tt.err) {
 					t.Errorf("phase %s, error %v; want %s and %v", got.Phase, err, tt.want, tt.err)
+				}
+				if least := int(time.Since(began)/pollEvery) * 9 / 10; *g.polls < least {
+					t.Errorf("polled %d times, want at least %d", *g.polls, least)
 				}
 				if (steps == 0) != (tt.noProgress || tt.group.readErr != nil) {
 					t.Errorf("%d progress reports", steps)
