@@ -6,6 +6,7 @@ import (
 	"flag"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -40,11 +41,18 @@ func runAgent(ctx context.Context, args []string, _, stderr io.Writer) error {
 	if err := parse(fs, args, stderr, 0); err != nil {
 		return err
 	}
-	if o.Node == "" {
-		return errors.New("set -node or NODE_NAME to the name of this node")
+	if err := checkMeter(m, *tick); err != nil {
+		return err
 	}
-	if *parallel < 1 {
+	switch {
+	case o.Node == "":
+		return errors.New("set -node or NODE_NAME to the name of this node")
+	case *every <= 0: // without a pause, a container that has ended would be tried again in a tight loop
+		return errors.New("-every must be above 0")
+	case *parallel < 1:
 		return errors.New("-parallel must be at least 1")
+	case math.IsNaN(*pressure) || *pressure < 0:
+		return errors.New("-max-node-pressure must be at least 0")
 	}
 	if _, err := nodePressure(); err != nil && !*blind {
 		return err

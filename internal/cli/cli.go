@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"time"
 
 	"github.com/kyleseneker/refault/internal/meter"
@@ -82,4 +83,18 @@ func meterFlags(fs *flag.FlagSet) (cfg *meter.Config, tick *time.Duration, blind
 	blind = fs.Bool("without-pressure", false,
 		"measure even if the kernel has no pressure accounting, and nothing would stop a measurement that slows tasks down")
 	return &c, tick, blind
+}
+
+// checkMeter refuses values of the flags of meterFlags that no measurement works with. Others are only unusual: -stall 1
+// lets nothing stop a round, and with -burst 0 none evicts hot cache to test what lies behind it.
+func checkMeter(cfg *meter.Config, tick time.Duration) error {
+	switch {
+	case cfg.Horizon <= 0:
+		return errors.New("-horizon must be above 0")
+	case tick <= 0:
+		return errors.New("-tick must be above 0")
+	case math.IsNaN(cfg.StallBudget) || cfg.StallBudget < 0:
+		return errors.New("-stall must be at least 0")
+	}
+	return nil
 }

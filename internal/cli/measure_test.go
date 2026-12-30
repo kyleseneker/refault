@@ -46,6 +46,8 @@ func TestMeasure(t *testing.T) {
 		{name: "json", args: append(fast, "-json", cgroupDir(t)), want: `{"result":"settled","need":104857600,"fixed":103809024,"cache":1048576,`},
 		{name: "interrupted", ctx: cancelled, args: []string{cgroupDir(t)}, err: "context canceled"},
 		{name: "no directory", err: "usage"},
+		{name: "no horizon", args: []string{"-horizon", "0", cgroupDir(t)}, err: "-horizon"},
+		{name: "no tick", args: []string{"-tick", "0", cgroupDir(t)}, err: "-tick"},
 		{name: "no pressure accounting", args: append(fast, noPressure), err: "psi=1"},
 		{name: "no pressure accounting, as agreed", args: append(fast, "-without-pressure", noPressure), want: "need: 100 MiB"},
 		{name: "not a cgroup", args: []string{t.TempDir()}, err: "not a cgroup"},
