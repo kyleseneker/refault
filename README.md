@@ -78,9 +78,10 @@ $ kubectl label pod my-pod refault/measure=true
 ```
 
 The agent measures labelled pods every hour, at most four containers per node at once, and stops while the node itself
-is short of memory. A new container may not have loaded all of its data yet, so it is measured again sooner: after each
-measurement, once it has run for twice as long, until that takes an hour. The agent runs as root without capabilities,
-and writes only to `memory.reclaim`. A node that enforces SELinux or AppArmor on host paths may need an exception.
+is short of memory. It leaves a new container alone for five horizons, because what a container loads at its start would
+pass for a burst. Some load data later than that, so it measures a new one again sooner: after each measurement, once
+the container has run for twice as long, until that takes an hour. The agent runs as root without capabilities, and
+writes only to `memory.reclaim`. A node that enforces SELinux or AppArmor on host paths may need an exception.
 
 | Metric | Meaning |
 |---|---|
@@ -168,7 +169,7 @@ classic LRU took what it was asked for.
   ended `unsettled`. Bursts that are further apart than a measurement takes, some ten minutes with the default horizon,
   can be missing from the need.
 - What a container loads while refault first watches it counts as a burst too. The need is then too high by up to that
-  much, reported as slack.
+  much, reported as slack. The agent avoids most of this, see above, but `refault measure` does not.
 - A burst of less than 4 MiB or a tenth of the cache gets no room and is not reported.
 - A short horizon leaves the limit on stalls little time to act. With `-horizon 10s`, a container that uses 600 MiB of
   files on a disk that reads 20 MiB/s waited 26 and 29% of the time in two measurements, not 5%.

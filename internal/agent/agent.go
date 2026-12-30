@@ -118,8 +118,16 @@ func (a *Agent) Sync(ctx context.Context, targets []Target) {
 // Wait returns once all tracking has ended.
 func (a *Agent) Wait() { a.running.Wait() }
 
+// loading is how many horizons a container has to have run before its first measurement. What it loads after its start
+// would pass for a burst, of which there may be more and which it needs room for.
+const loading = 5
+
 // track measures c again and again until ctx is done.
 func (a *Agent) track(ctx context.Context, c *container, log *slog.Logger) {
+	wait := loading * a.cfg.Meter.Horizon
+	if !sleep(ctx, min(wait, wait-time.Since(c.Started))) { // a start in the future comes from a clock that is off
+		return
+	}
 	for a.turn(ctx) {
 		status, err := a.measure(ctx, c)
 		<-a.slots
