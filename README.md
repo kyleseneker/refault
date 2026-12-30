@@ -77,13 +77,17 @@ $ kubectl apply -f deploy/refault.yaml
 $ kubectl label pod my-pod refault/measure=true
 ```
 
-The agent measures labelled pods every hour, at most four containers per node at once, and stops while the node itself
-is short of memory. It leaves a new container alone for five horizons, because what a container loads at its start would
-pass for a burst. Some load data later than that, so it measures a new one again sooner: after each measurement, once
-the container has run for twice as long, until that takes an hour. The agent runs as root without capabilities, and
-writes only to `memory.reclaim`. For containers with shared memory it also reads `/proc/kpagecgroup` and
-`/proc/kpageflags`, which list every page of the node. A node that enforces SELinux or AppArmor on host paths may need
-an exception.
+The agent measures labelled pods every hour, at most four containers per node at once. It stops while the node itself is
+short of memory: while tasks wait for memory more than 10% of the time and the node reclaims some. Tasks that wait
+because their own container is at its limit do not count, unless the node reclaims memory as well.
+
+The agent leaves a new container alone for five horizons, because what a container loads at its start would pass for a
+burst. Some load data later than that, so it measures a new one again sooner: after each measurement, once the container
+has run for twice as long, until that takes an hour.
+
+The agent runs as root without capabilities, and writes only to `memory.reclaim`. For containers with shared memory it
+also reads `/proc/kpagecgroup` and `/proc/kpageflags`, which list every page of the node. A node that enforces SELinux
+or AppArmor on host paths may need an exception.
 
 | Metric | Meaning |
 |---|---|
@@ -200,6 +204,9 @@ classic LRU took what it was asked for.
   second, which leaves little time to move. A thread that always waited for the disk and could use 7 CPUs then showed
   as 81 to 98%, instead of 21 to 23%. Some of the waiting is still lost: a thread that waited 20% of the time showed as
   13%. So the 5% above can be more for a container with few threads.
+- The kernel's figure for a node short of memory also counts tasks that wait at their own container's limit. The agent
+  ignores it while the node reclaims nothing. On a node whose free memory is full of cache, which the kernel then
+  reclaims all the time, one such container can still keep the agent from measuring the others.
 - Page cache is charged to the first container that reads a file. A shared file counts for that one only.
 - On a node with swap, a kernel before 6.11 cannot be told to spare the heap, and refault refuses to measure.
 

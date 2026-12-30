@@ -24,7 +24,7 @@ import (
 )
 
 // nodePressure is a variable because not every machine that runs the tests has pressure accounting.
-var nodePressure = cgroup.NodePressure
+var nodePressure = cgroup.NewNode().Pressure
 
 func runAgent(ctx context.Context, args []string, _, stderr io.Writer) error {
 	fs := flag.NewFlagSet("refault agent", flag.ContinueOnError)
@@ -35,7 +35,7 @@ func runAgent(ctx context.Context, args []string, _, stderr io.Writer) error {
 	fs.StringVar(&o.Root, "cgroup-root", "/sys/fs/cgroup", "where the node's cgroup hierarchy is mounted")
 	every := fs.Duration("every", time.Hour, "most time between two measurements of a container, which are closer together after its start")
 	parallel := fs.Int("parallel", 4, "containers under measurement at once")
-	pressure := fs.Float64("max-node-pressure", 0.10, "share of time that tasks on the node may stall for memory before measurements stop")
+	pressure := fs.Float64("max-node-pressure", 0.10, "share of time that tasks may stall while the node reclaims memory before measurements stop")
 	listen := fs.String("listen", ":9743", "address for /metrics and /healthz")
 	kubeconfig := fs.String("kubeconfig", "", "path to a kubeconfig, for use outside a cluster")
 	if err := parse(fs, args, stderr, 0); err != nil {
