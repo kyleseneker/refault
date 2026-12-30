@@ -49,7 +49,7 @@ Early. It has been tested with synthetic workloads on Linux 6.15 (arm64) with th
 [kind](https://kind.sigs.k8s.io) cluster (Kubernetes 1.37, containerd), where the manifest below ran as it is. Pods that
 read, map or hold data settled within 2 MiB of their need, also with two processes or with shared memory in use. One
 that streams new data came out far too high, and one that writes it in bursts sometimes too low. Both are fixed since,
-but tested only outside a cluster. One kind of pod still comes out wrong, see [Limits](#limits). On a machine with swap
+but tested only outside a cluster. For what can still come out wrong, see [Limits](#limits). On a machine with swap
 (7.0), measuring a container with 150 MiB of unused heap put nothing in swap. It has not run on nodes that enforce
 SELinux or AppArmor on containers, or in production.
 
@@ -81,7 +81,9 @@ The agent measures labelled pods every hour, at most four containers per node at
 is short of memory. It leaves a new container alone for five horizons, because what a container loads at its start would
 pass for a burst. Some load data later than that, so it measures a new one again sooner: after each measurement, once
 the container has run for twice as long, until that takes an hour. The agent runs as root without capabilities, and
-writes only to `memory.reclaim`. A node that enforces SELinux or AppArmor on host paths may need an exception.
+writes only to `memory.reclaim`. For containers with shared memory it also reads `/proc/kpagecgroup` and
+`/proc/kpageflags`, which list every page of the node. A node that enforces SELinux or AppArmor on host paths may need
+an exception.
 
 | Metric | Meaning |
 |---|---|
@@ -178,10 +180,12 @@ classic LRU took what it was asked for.
   MiB of hot files and maps 750 of cold ones came out at 1,306, with 750 of it as slack, where 554 is right. With
   `-burst 1073741824` (1 GiB) it came out at 556 without slack in two runs of two, and read back 1,500 MiB instead of
   250. With the classic LRU it came out at 556 with the default. This was measured with a horizon of 2.5 seconds.
-- Files in memory, as in a memory-backed volume, can hide cold mapped files. The kernel does not say how much of a
-  container's shared memory is mapped, and refault takes all of it to be. With a 200 MiB file in memory, a container
-  that maps 200 MiB of cold files came out 200 too high with the multi-generational LRU, in eight of eight runs on Linux
-  6.15 and in two of nine on 7.0, with no slack to show for it. With the classic LRU it was right in eight of eight.
+- Shared memory that no process has mapped, such as a file in a memory-backed volume, can hide cold mapped files. A
+  container's own counters do not tell it from mapped shared memory, so refault looks in the kernel's list of all
+  pages. That takes about 5 ms per GiB of the node's memory in each round. A container with a 200 MiB file in memory
+  and 200 MiB of cold mapped files then came out right in fourteen of fourteen runs on Linux 6.15 and in the first run
+  with each LRU on 7.0. If refault cannot read the list, or if the container keeps mapping and unmapping shared memory,
+  such a container comes out 200 too high with the multi-generational LRU, with no slack to show for it.
 - New data hides data that is used only every few minutes. With 400 MiB in use, most of it every three minutes, the need
   came out at 435 with 1 MiB/s of new data and at 587 with 4.
 - When other jobs start to keep the disk so busy that the container always waits, a measurement takes longer or ends
