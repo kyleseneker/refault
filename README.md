@@ -30,21 +30,22 @@ Real applications, each under a steady load, with the smallest memory limit that
 
 | Application | In use | Working set | refault, each run | Smallest limit |
 |---|---|---|---|---|
-| PostgreSQL 18, 1.5 GB of data, keys from all over it | 1,828 | 194 | 1,975 to 2,126 | 1,700 |
-| Prometheus 3.5, dashboards over 24 of 48 hours of data | 500 | 500 | 266 to 277 | 274 |
-| Redis 8, 500,000 keys | 338 | 338 | 336 to 337 | 354 |
+| PostgreSQL 18, 1.5 GB of data, keys from all over it | 1,828 | 194 | 1,636 to 1,818 | 1,700 |
+| Prometheus 3.5, dashboards over 24 of 48 hours of data | 500 | 500 | 261 to 267 | 274 |
+| Redis 8, 500,000 keys | 338 | 338 | 336 | 354 |
 
-refault's figure plus 15% worked as a limit for all three. The working set plus 15% did not for PostgreSQL, whose 95th
-percentile latency rose from 4 ms to between 71 and 285, and gave Prometheus twice what it needed. For Redis, which is
-nearly all heap, the two are the same. PostgreSQL's figure includes some of its write-ahead log. refault now reports
-413 to 480 of it as slack.
+refault's figure plus 15% worked as a limit for all three, and for PostgreSQL also while other instances kept the disk
+busy. The working set plus 15% did not for PostgreSQL, whose 95th percentile latency rose from 4 ms to between 71 and
+285, and gave Prometheus twice what it needed. For Redis, which is nearly all heap, the two are the same. PostgreSQL's
+figure includes some of its write-ahead log, and refault reports 454 to 925 as slack. Do not subtract that: on the busy
+disk, PostgreSQL was slower at 1,650.
 
 ## Status
 
-Early. It has been tested with synthetic workloads and the three applications above on one kernel (6.15, arm64,
-multi-generational LRU) and on a one-node [kind](https://kind.sigs.k8s.io) cluster (Kubernetes 1.37, containerd), where
-the manifest below ran as it is and every pod settled within 2 MiB of its need or, when streaming, 11. It has not run
-with swap, on nodes that enforce SELinux or AppArmor on containers, or in production.
+Early. It has been tested with synthetic workloads on Linux 6.15 (arm64) and 7.0 (x86), both with the multi-generational
+LRU, with the three applications above on 6.15, and on a one-node [kind](https://kind.sigs.k8s.io) cluster (Kubernetes
+1.37, containerd), where the manifest below ran as it is and every pod settled within 2 MiB of its need or, when
+streaming, 11. It has not run with swap, on nodes that enforce SELinux or AppArmor on containers, or in production.
 
 ## Measure one cgroup
 
@@ -55,7 +56,7 @@ $ make build
 $ sudo bin/refault measure /sys/fs/cgroup/system.slice/postgresql.service
 ```
 
-It takes 10 to 40 minutes with the default horizon of one minute. `-horizon 10s` is faster and counts anything unused
+It takes 2 to 40 minutes with the default horizon of one minute. `-horizon 10s` is faster and counts anything unused
 for 10 seconds as not needed. `-json` prints bytes for scripts.
 
 ## Measure pods
@@ -111,9 +112,11 @@ reported as slack too.
 
 Measuring makes the container read some of its hot data again: between a quarter and 2.7 times its needed cache per
 measurement in these tests. The most was for mapped files and for the case that needs a burst. Prometheus answered as
-fast while measured as unmeasured instances beside it. A round stops evicting when stall time for memory or IO rises by
-more than 5%, whoever causes it. A round that ends so before it has shown anything does not count. refault never changes
-a limit, never kills anything and never asks for heap to be swapped out.
+fast while measured as unmeasured instances beside it. The 95th percentile of PostgreSQL went from 2.4 to 4.3 ms.
+
+A round stops evicting once tasks have waited for memory or IO for 5% more of the time than before, whoever causes it.
+It then counts only for the part that it got to test. refault never changes a limit, never kills anything and never asks
+for heap to be swapped out.
 
 ## Limits
 
@@ -122,8 +125,8 @@ a limit, never kills anything and never asks for heap to be swapped out.
 - New data that is written and never read, such as a write-ahead log, counts as needed until its turn for eviction
   comes. The kernel's counters do not tell it from data in use, so refault reports it as slack and does not subtract it.
   Log from before the measurement is not in the slack.
-- On a disk that other jobs keep busy, stalls end the rounds early and the figure can be far too high, even if it says
-  `settled`. Prometheus came out at 478 to 481 MiB, not 266 to 277, while three PostgreSQL instances used its disk.
+- When other jobs keep the disk so busy that the container always waits, a measurement takes longer or ends `unsettled`,
+  with a figure that is too high.
 - Page cache is charged to the first container that reads a file. A shared file counts for that one only.
 - On a node with swap, a kernel before 6.11 cannot be told to spare the heap, and refault refuses to measure.
 
