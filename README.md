@@ -23,8 +23,8 @@ need the same 100 MiB of page cache on top of their heap (Linux 6.15, sizes in M
 With refault's figure plus 10% as its memory limit, each of the first nine read next to nothing back. At 20%
 below their true need, each re-read more than 5 MiB/s. True need is heap, hot data and about 4 MiB for the process
 itself. Slack is what refault could not test: the need may be lower by up to that. It varies from run to run.
-`make test-kernel` repeats the measurement on your kernel in about a minute. On x86 with Linux 7.0 the needs were
-within 2 MiB of these, except 238 to 246 for the random reads, 168 to 176 for the stream and 163 to 171 for the log.
+`make test-kernel` repeats the measurement on your kernel in about three minutes. On x86 with Linux 7.0 the needs were
+within 2 MiB of these, except 232 to 246 for the random reads, 164 to 176 for the stream and 161 to 171 for the log.
 
 Real applications, each under a steady load, with the smallest memory limit that did not slow it down:
 
@@ -42,11 +42,13 @@ disk, PostgreSQL was slower at 1,650.
 
 ## Status
 
-Early. It has been tested with synthetic workloads on Linux 6.15 (arm64) and 7.0 (x86), both with the multi-generational
-LRU, with the three applications above on 6.15, and on a one-node [kind](https://kind.sigs.k8s.io) cluster (Kubernetes
-1.37, containerd), where the manifest below ran as it is. Pods that read, map or hold data settled within 2 MiB of their
-need. One that streams new data came out far too high. That is fixed since, but tested only outside a cluster, see
-[Limits](#limits). It has not run with swap, on nodes that enforce SELinux or AppArmor on containers, or in production.
+Early. It has been tested with synthetic workloads on Linux 6.15 (arm64) with the multi-generational LRU and on 7.0
+(x86) with that and with the classic LRU, with the three applications above on 6.15, and on a one-node
+[kind](https://kind.sigs.k8s.io) cluster (Kubernetes 1.37, containerd), where the manifest below ran as it is. Pods that
+read, map or hold data settled within 2 MiB of their need, also with two processes or with shared memory in use. One
+that streams new data came out far too high. That is fixed since, but tested only outside a cluster. Two kinds of pod
+still come out wrong, see [Limits](#limits). It has not run with swap, on nodes that enforce SELinux or AppArmor on
+containers, or in production.
 
 ## Measure one cgroup
 
@@ -101,8 +103,8 @@ All metrics are per `namespace`, `pod` and `container`, and `/metrics` describes
 The need is that cache plus everything the kernel cannot take back without swap: heap, shared memory and its own
 structures. Unused heap counts as needed, because a limit that ignores it gets the container killed.
 
-Newer kernels evict hot files used through `read()` before cold mapped ones. Small steps never reach the cold data
-then, so refault evicts everything in front of it at once, if that is within `-burst` (128 MiB), to see whether the
+Newer kernels can evict hot files used through `read()` before cold mapped ones. Small steps may never reach the cold
+data then, so refault evicts everything in front of it at once, if that is within `-burst` (128 MiB), to see whether the
 mapped files are used. Files used every few minutes are not back yet after such a burst, so for all that is not mapped
 the figure from the rounds before stands. If the burst would be too large, the untested part is reported as slack.
 
@@ -132,6 +134,13 @@ for heap to be swapped out.
 - Do not subtract it either. Two such containers that wrote 180 MiB every 45 seconds and 600 every 150 seconds came out
   at 494 and 753, and ran with limits 10% above that. With a limit of 170 the kernel killed both. Bursts more than a
   horizon apart may also end `unsettled`, as the second one did.
+- A burst that falls between two rounds can be missing from the need altogether, and from the slack. A container that
+  uses 100 MiB of files and writes 30 at once every three horizons came out at 126 to 148 of cache in seven runs and at
+  100 in two. With 10% on top of that, one of the two re-read 5 MiB/s.
+- Files in memory, as in a memory-backed volume, can hide cold mapped files. The kernel does not say how much of a
+  container's shared memory is mapped, and refault takes all of it to be. With a 200 MiB file in memory, a container
+  that maps 200 MiB of cold files came out 200 too high in six of seven runs with the multi-generational LRU, with no
+  slack to show for it, and right in two of two with the classic one.
 - New data hides data that is used only every few minutes. With 400 MiB in use, most of it every three minutes, the need
   came out at 435 with 1 MiB/s of new data and at 579 with 4.
 - When other jobs keep the disk so busy that the container always waits, a measurement takes longer or ends `unsettled`,
