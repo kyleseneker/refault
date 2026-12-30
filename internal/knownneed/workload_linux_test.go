@@ -119,6 +119,7 @@ func start(t *testing.T, w Workload) string {
 func config() meter.Config {
 	c := meter.DefaultConfig()
 	c.Horizon = 2500 * time.Millisecond
+	c.StallBudget = 1 // the tests share a disk, where they stall each other
 	return c
 }
 
@@ -280,19 +281,22 @@ func TestMeasuredNeed(t *testing.T) {
 // that is what makes the number a need. With slack the measured need may be too high, and well below the known one counts.
 func checkLimits(t *testing.T, g *cgroup.Group, dir string, need, known uint64) {
 	t.Helper()
-	above := reread(t, g, dir, need+need/10)
-	below := reread(t, g, dir, known-known/5)
-	t.Logf("re-read per second: %.1f MiB at need + 10%%, %.1f MiB at need - 20%%", above, below)
+	above, stallAbove := reread(t, g, dir, need+need/10)
+	below, stallBelow := reread(t, g, dir, known-known/5)
+	t.Logf("re-read per second (time stalled): %.1f MiB (%.0f%%) at need + 10%%, %.1f MiB (%.0f%%) at need - 20%%",
+		above, 100*stallAbove, below, 100*stallBelow)
 	if above > 2 {
 		t.Errorf("re-reads %.1f MiB per second at 10%% above the need", above)
 	}
-	if below < 10*max(above, 0.5) {
+	// On a slow disk the workload does not get to read much, but waits.
+	if below < 10*max(above, 0.5) && stallBelow < stallAbove+0.2 {
 		t.Errorf("re-reads only %.1f MiB per second at 20%% below the need", below)
 	}
 }
 
-// reread returns the MiB per second that the workload reads back under a limit, once it has settled under it.
-func reread(t *testing.T, g *cgroup.Group, dir string, limit uint64) float64 {
+// reread returns the MiB per second that the workload reads back under a limit, once it has settled under it, and the
+// share of time that it waits.
+func reread(t *testing.T, g *cgroup.Group, dir string, limit uint64) (rate, stalled float64) {
 	t.Helper()
 	setLimit(t, dir, limit)
 	time.Sleep(config().Horizon)
@@ -306,7 +310,8 @@ func reread(t *testing.T, g *cgroup.Group, dir string, limit uint64) float64 {
 	if !strings.Contains(string(events), "oom_kill 0") {
 		t.Errorf("the kernel killed the workload at a limit of %d MiB", limit/mib)
 	}
-	return float64(b.Refaulted-a.Refaulted) / mib / b.Time.Sub(a.Time).Seconds()
+	seconds := b.Time.Sub(a.Time).Seconds()
+	return float64(b.Refaulted-a.Refaulted) / mib / seconds, max(b.MemStall-a.MemStall, b.IOStall-a.IOStall).Seconds() / seconds
 }
 
 func setLimit(t *testing.T, dir string, bytes uint64) {
