@@ -16,8 +16,8 @@ need the same 100 MiB of page cache on top of their heap (Linux 6.15, sizes in M
 | maps hot files, reads cold ones | 354 | 154 | 153 | 154 |
 | holds 150 of heap it never uses again | 503 | 203 | 303 | 304 |
 | reads hot files at random, each page every third horizon, maps cold ones | 314 | 214 | 245 | 254 |
-| streams 4 MiB/s of new data | 354 | 54 | 164, slack 77 | 154 |
-| writes a log at 4 MiB/s, has no cold files | 152 | 52 | 173 | 154 |
+| streams 4 MiB/s of new data | 354 | 54 | 166, slack 36 | 154 |
+| writes a log at 4 MiB/s, has no cold files | 152 | 52 | 168, slack 63 | 154 |
 | is short of memory | 89 | 52 | "constrained" | 154 |
 
 With refault's figure plus 10% as its memory limit, each of the first nine read next to nothing back. At 20%
@@ -31,13 +31,13 @@ Real applications, each under a steady load, with the smallest memory limit that
 | Application | In use | Working set | refault, each run | Smallest limit |
 |---|---|---|---|---|
 | PostgreSQL 18, 1.5 GB of data, keys from all over it | 1,828 | 194 | 1,636 to 1,818 | 1,700 |
-| Prometheus 3.5, dashboards over 24 of 48 hours of data | 500 | 500 | 261 to 267 | 274 |
+| Prometheus 3.5, dashboards over 24 of 48 hours of data | 500 | 500 | 261 to 276 | 274 |
 | Redis 8, 500,000 keys | 338 | 338 | 336 | 354 |
 
 refault's figure plus 15% worked as a limit for all three, and for PostgreSQL also while other instances kept the disk
 busy. The working set plus 15% did not for PostgreSQL, whose 95th percentile latency rose from 4 ms to between 71 and
 285, and gave Prometheus twice what it needed. For Redis, which is nearly all heap, the two are the same. PostgreSQL's
-figure includes some of its write-ahead log, and refault reports 454 to 925 as slack. Do not subtract that: on the busy
+figure includes some of its write-ahead log, and refault reports 449 to 925 as slack. Do not subtract that: on the busy
 disk, PostgreSQL was slower at 1,650.
 
 ## Status
@@ -45,8 +45,8 @@ disk, PostgreSQL was slower at 1,650.
 Early. It has been tested with synthetic workloads on Linux 6.15 (arm64) and 7.0 (x86), both with the multi-generational
 LRU, with the three applications above on 6.15, and on a one-node [kind](https://kind.sigs.k8s.io) cluster (Kubernetes
 1.37, containerd), where the manifest below ran as it is. Pods that read, map or hold data settled within 2 MiB of their
-need. One that streams new data did not, see [Limits](#limits). It has not run with swap, on nodes that enforce SELinux
-or AppArmor on containers, or in production.
+need. One that streams new data came out far too high. That is fixed since, but tested only outside a cluster, see
+[Limits](#limits). It has not run with swap, on nodes that enforce SELinux or AppArmor on containers, or in production.
 
 ## Measure one cgroup
 
@@ -106,8 +106,10 @@ then, so refault evicts everything in front of it at once, if that is within `-b
 mapped files are used. Files used every few minutes are not back yet after such a burst, so for all that is not mapped
 the figure from the rounds before stands. If the burst would be too large, the untested part is reported as slack.
 
-New data queues for eviction behind older data. What arrives during a measurement and may not have had its turn is
-reported as slack too.
+New data, such as a log, refills the cache as refault evicts. A round therefore evicts as much as came in lately on top
+of its share. If that was not enough and the cache did not shrink, the round says nothing: refault does not count it and
+evicts more. New data also queues for eviction behind older data. What arrives during a measurement and may not have had
+its turn is reported as slack too.
 
 ## What it costs
 
@@ -123,13 +125,15 @@ for heap to be swapped out.
 
 - The need covers data used within the horizon. A job that runs once an hour needs more than its measurement says. With
   the limit above, Prometheus took over a minute for its start and a burst of queries over older data, not 5 seconds.
-- New data that is written and never read, such as a write-ahead log, counts as needed until its turn for eviction
-  comes. The kernel's counters do not tell it from data in use, so refault reports it as slack and does not subtract it.
-  Log from before the measurement is not in the slack.
-- A container that takes in new data faster than refault evicts it gets a figure that is far too high, although it says
-  `settled`. With the default horizon that takes about a quarter of its cache per minute. A pod that streams 4 MiB/s
-  came out at 861 MiB, 804 of it slack, and needs 154. The table above has 164 because the test uses a horizon of 2.5
-  seconds.
+- New data that is written and never read, such as a write-ahead log, counts as needed for up to one horizon. With the
+  default horizon, a container that uses 150 MiB all the time came out at 194 when it also wrote 1 MiB/s, at 337 to 345
+  with 4 and at 517 to 533 with 8. The kernel's counters do not tell such data from data in use, so refault reports it as slack
+  and does not subtract it. Log from before the measurement is not always in the slack.
+- Do not subtract it either. Two such containers that wrote 180 MiB every 45 seconds and 600 every 150 seconds came out
+  at 494 and 753, and ran with limits 10% above that. With a limit of 170 the kernel killed both. Bursts more than a
+  horizon apart may also end `unsettled`, as the second one did.
+- New data hides data that is used only every few minutes. With 400 MiB in use, most of it every three minutes, the need
+  came out at 435 with 1 MiB/s of new data and at 579 with 4.
 - When other jobs keep the disk so busy that the container always waits, a measurement takes longer or ends `unsettled`,
   with a figure that is too high.
 - Page cache is charged to the first container that reads a file. A shared file counts for that one only.
