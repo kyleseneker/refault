@@ -57,16 +57,18 @@ func New(cfg Config, log *slog.Logger) *Agent {
 		cfg:        cfg,
 		log:        log,
 		open:       func(dir string) (meter.Group, error) { return cgroup.Open(dir, cfg.Blind) },
-		pressure:   nodePressure,
+		pressure:   nodePressure(cgroup.NewNode()),
 		slots:      make(chan struct{}, cfg.Parallel),
 		containers: map[string]*container{},
 	}
 }
 
 // nodePressure counts a node whose pressure cannot be read as calm. The caller of New sees to it that this is wanted.
-func nodePressure() float64 {
-	p, _ := cgroup.NodePressure()
-	return p
+func nodePressure(n *cgroup.Node) func() float64 {
+	return func() float64 {
+		p, _ := n.Pressure()
+		return p
+	}
 }
 
 // container is a target and what is known about it.

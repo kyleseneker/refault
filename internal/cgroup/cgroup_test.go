@@ -10,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -418,7 +419,64 @@ func TestNodePressure(t *testing.T) {
 			}
 		})
 	}
-	if got, err := NodePressure(); got < 0 || got > 1 || err != nil && !errors.Is(err, ErrPressure) {
+	if got, err := NewNode().Pressure(); got < 0 || got > 1 || err != nil && !errors.Is(err, ErrPressure) {
 		t.Errorf("pressure of this machine = %v, %v", got, err)
+	}
+}
+
+func TestNode(t *testing.T) {
+	const second = time.Second
+	stat := func(kswapd, direct int) string {
+		return fmt.Sprintf("pgsteal_kswapd %d\npgsteal_direct %d\npgsteal_proactive 7\n", kswapd, direct)
+	}
+	type look struct {
+		after    time.Duration // since the one before
+		pressure string        // the machine's, or no such file when empty
+		vmstat   string        // no such file when empty
+		want     float64
+	}
+	const waiting = "some avg10=30.00 avg60=0.00 avg300=0.00 total=0\n"
+	tests := []struct {
+		name  string
+		looks []look
+		err   string // of the last
+	}{
+		{name: "calm", looks: []look{{0, noPressure, stat(5, 0), 0}, {second, noPressure, stat(9, 0), 0}}},
+		{name: "a cgroup at its limit", looks: []look{
+			{0, waiting, stat(5, 1), 0.3}, {9 * second, waiting, stat(5, 1), 0.3}, {2 * second, waiting, stat(5, 1), 0}, {time.Hour, waiting, stat(5, 1), 0}}},
+		{name: "the machine reclaims in the background", looks: []look{
+			{0, waiting, stat(5, 1), 0.3}, {time.Minute, waiting, stat(6, 1), 0.3}, {time.Minute, waiting, stat(7, 1), 0.3}}},
+		{name: "tasks have to reclaim for the machine", looks: []look{
+			{0, waiting, stat(5, 1), 0.3}, {time.Minute, waiting, stat(5, 2), 0.3}, {11 * second, waiting, stat(5, 2), 0}}},
+		{name: "no counters", looks: []look{{0, waiting, "", 0.3}, {time.Minute, waiting, "", 0.3}}},
+		{name: "no such counter", looks: []look{{0, waiting, "nr_free_pages 1\n", 0.3}, {time.Minute, waiting, "nr_free_pages 1\n", 0.3}}},
+		{name: "no pressure accounting", looks: []look{{0, "", stat(5, 1), 0}}, err: "no pressure accounting"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				proc := t.TempDir()
+				if err := os.Mkdir(filepath.Join(proc, "pressure"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				n := &Node{proc: proc}
+				for i, l := range tt.looks {
+					time.Sleep(l.after)
+					for name, content := range map[string]string{"pressure/memory": l.pressure, "vmstat": l.vmstat} {
+						if content == "" {
+							continue
+						}
+						if err := os.WriteFile(filepath.Join(proc, name), []byte(content), 0o600); err != nil {
+							t.Fatal(err)
+						}
+					}
+					got, err := n.Pressure()
+					checkErr(t, err, tt.err)
+					if math.Abs(got-l.want) > 1e-9 {
+						t.Errorf("look %d: pressure = %v, want %v", i+1, got, l.want)
+					}
+				}
+			})
+		})
 	}
 }

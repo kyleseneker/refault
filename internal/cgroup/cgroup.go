@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -257,8 +258,46 @@ func readStall(path string) (time.Duration, error) {
 	return time.Duration(us) * time.Microsecond, nil
 }
 
-// NodePressure returns the share of the last ten seconds in which some task on this machine waited for memory.
-func NodePressure() (float64, error) { return nodePressure("/proc/pressure/memory") }
+// Node watches the memory of the machine as a whole.
+type Node struct {
+	proc string // where procfs is mounted
+
+	mu        sync.Mutex
+	reclaimed uint64    // pages that the machine had reclaimed at the last look
+	at        time.Time // of the first look that found so many
+}
+
+// NewNode returns the machine that this runs on.
+func NewNode() *Node { return &Node{proc: "/proc"} }
+
+// pressureWindow is the time that the pressure is an average of.
+const pressureWindow = 10 * time.Second
+
+// Pressure returns the share of the last ten seconds in which some task waited because the machine is short of memory.
+//
+// The kernel's figure also counts tasks that wait because their own cgroup is at its limit, on a machine with memory to
+// spare. It counts what it reclaims for such a limit apart from what it reclaims for the machine. If that is nothing in
+// those ten seconds, as far as calls of Pressure can tell, the machine is not short.
+func (n *Node) Pressure() (float64, error) {
+	p, err := nodePressure(filepath.Join(n.proc, "pressure", "memory"))
+	if err != nil {
+		return 0, err
+	}
+	stat, _ := readKeyed(filepath.Join(n.proc, "vmstat"))
+	background, known := stat["pgsteal_kswapd"]
+	if !known {
+		return p, nil
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if reclaimed := background + stat["pgsteal_direct"]; n.at.IsZero() || reclaimed != n.reclaimed {
+		n.reclaimed, n.at = reclaimed, time.Now()
+	}
+	if time.Since(n.at) > pressureWindow {
+		return 0, nil
+	}
+	return p, nil
+}
 
 func nodePressure(path string) (float64, error) {
 	some, err := readPressure(path)
