@@ -83,7 +83,9 @@ func targets(pods []any, root string) []agent.Target {
 				continue
 			}
 			ids[id] = true
-			found = append(found, agent.Target{Namespace: p.Namespace, Pod: p.Name, Container: c.Name, ID: id})
+			found = append(found, agent.Target{
+				Namespace: p.Namespace, Pod: p.Name, Container: c.Name, ID: id, Started: c.State.Running.StartedAt.Time,
+			})
 		}
 	}
 	dirs := cgroups(root, ids)

@@ -33,7 +33,7 @@ func runAgent(ctx context.Context, args []string, _, stderr io.Writer) error {
 	fs.StringVar(&o.Node, "node", os.Getenv("NODE_NAME"), "name of this node (default $NODE_NAME)")
 	fs.StringVar(&o.Selector, "selector", "refault/measure=true", "label selector of the pods to measure")
 	fs.StringVar(&o.Root, "cgroup-root", "/sys/fs/cgroup", "where the node's cgroup hierarchy is mounted")
-	every := fs.Duration("every", time.Hour, "time between two measurements of a container")
+	every := fs.Duration("every", time.Hour, "most time between two measurements of a container, which are closer together after its start")
 	parallel := fs.Int("parallel", 4, "containers under measurement at once")
 	pressure := fs.Float64("max-node-pressure", 0.10, "share of time that tasks on the node may stall for memory before measurements stop")
 	listen := fs.String("listen", ":9743", "address for /metrics and /healthz")
