@@ -334,9 +334,12 @@ func TestMeasuredNeed(t *testing.T) {
 		{name: "cold heap", change: func(w *Workload) { w.ColdHeap = 150 }, want: meter.Settled, lo: 95, hi: 120},
 		{name: "constrained", change: func(w *Workload) { w.Cold = 0 }, limit: 110, want: meter.Constrained},
 		{name: "constrained later", limit: 135, later: true, want: meter.Constrained},
-		// The last step evicts some 75 MiB at once. Mapped data that is not back one horizon later is missing from the need.
+		// A burst evicts some 75 MiB at once. With no stall budget, refault does not wait for a disk that is slow to bring it back.
 		{name: "two processes", alone: true, change: func(w *Workload) { *w = Workload{Heap: 25, Hot: 25, Warm: 25, Cold: 100} },
 			beside: &Workload{Heap: 25, Hot: 25, Warm: 25, Cold: 100, HotMapped: true, ColdMapped: true}, want: meter.Settled, lo: 95, hi: 120},
+		{name: "two processes, slow disk", alone: true, reads: 250, budget: meter.DefaultConfig().StallBudget,
+			change: func(w *Workload) { *w = Workload{Heap: 25, Hot: 25, Warm: 25, Cold: 100} },
+			beside: &Workload{Heap: 25, Hot: 25, Warm: 25, Cold: 100, HotMapped: true, ColdMapped: true}, want: meter.Settled, lo: 98, hi: 120},
 		{name: "shared memory", change: func(w *Workload) { w.Shared = 100 }, want: meter.Settled, lo: 95, hi: 120},
 		{name: "file in memory, cold mmap", change: func(w *Workload) { w.ColdMapped, w.InMemory = true, 200 }, want: meter.Settled, lo: 95, hi: 120},
 		// It must not pass for mapped files, which would be out of reach here and so count as slack.

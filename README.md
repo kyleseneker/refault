@@ -122,9 +122,10 @@ structures. Unused heap counts as needed, because a limit that ignores it gets t
 
 Newer kernels can evict hot files used through `read()` before cold mapped ones. Small steps may never reach the cold
 data then. To see whether the mapped files are used, refault evicts everything in front of them, if that is within
-`-burst` (128 MiB), and up to a quarter of the cache more. Files used every few minutes are not back yet after such a
-burst, so for all that is not mapped the figure from the rounds before stands. If the burst would be too large, the
-untested part is reported as slack.
+`-burst` (128 MiB), and up to a quarter of the cache more. A slow disk may take longer than a horizon to bring that
+back. As long as tasks wait for it, refault waits too, for five horizons at most. Files used every few minutes are not
+back yet after such a burst, so for all that is not mapped the figure from the rounds before stands. If the burst would
+be too large, the untested part is reported as slack.
 
 New data, such as a log, refills the cache as refault evicts. A round therefore evicts as much as came in lately on top
 of its share. If that was not enough and the cache did not shrink, the round says nothing: refault does not count it and

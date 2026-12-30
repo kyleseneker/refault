@@ -51,6 +51,8 @@ const (
 	// maxStall is the share of time that tasks may wait before the first eviction. Above it, too little time is left in
 	// which a wait that an eviction causes would show, and data that is slow to come back would pass for cold.
 	maxStall = 0.9
+	// burstWait is the most horizons to wait for what a burst has evicted, on a disk that is slow to bring it back.
+	burstWait = 5
 	// hiddenShare is the share of the cache that may go untested without casting doubt on the result.
 	hiddenShare = 0.10
 	// readahead is how much file data the kernel usually reads for one major fault.
@@ -166,7 +168,7 @@ func (m *Meter) Step(s cgroup.Sample) uint64 {
 		return m.evict(s)
 	case m.status.Phase == Baseline && waited:
 		m.baseline(s)
-	case m.status.Phase == Watch && waited:
+	case m.status.Phase == Watch && waited && !m.returning(s):
 		m.judge(s)
 	}
 	return 0
@@ -301,12 +303,29 @@ func (m *Meter) evict(s cgroup.Sample) uint64 {
 // overBudget reports whether tasks have waited longer in this round than it may make them wait.
 func (m *Meter) overBudget(s cgroup.Sample) bool {
 	elapsed := s.Time.Sub(m.round.Time)
-	// A wait does not show while another task waits anyway, so what the round adds is more than what shows.
-	extra := (stallShare(m.round, s) - m.stall) / (1 - m.stall) * elapsed.Seconds()
-	return extra > m.cfg.StallBudget*max(elapsed, m.cfg.Horizon/evictPart).Seconds()
+	return m.extraStall(m.round, s)*elapsed.Seconds() > m.cfg.StallBudget*max(elapsed, m.cfg.Horizon/evictPart).Seconds()
 }
 
-// judge ends a round one horizon after its last eviction.
+// extraStall is the share of the time from a to b that tasks waited because of the measurement. A wait does not show
+// while another task waits anyway, so that is more than what shows.
+func (m *Meter) extraStall(a, b cgroup.Sample) float64 {
+	return (stallShare(a, b) - m.stall) / (1 - m.stall)
+}
+
+// returning reports whether tasks still wait for data that a burst has evicted. A burst can evict more than a slow disk
+// reads in a horizon, and what is not back yet would pass for cold.
+func (m *Meter) returning(s cgroup.Sample) bool {
+	if !m.digging || s.Time.Sub(m.mark.Time) >= burstWait*m.cfg.Horizon {
+		return false
+	}
+	i := len(m.recent) - 1
+	for s.Time.Sub(m.recent[i].Time) < m.cfg.Horizon/evictPart {
+		i--
+	}
+	return m.extraStall(m.recent[i], s) > m.cfg.StallBudget
+}
+
+// judge ends a round one horizon after its last eviction, or later if that was a burst and data is still on its way back.
 func (m *Meter) judge(s cgroup.Sample) {
 	elapsed := s.Time.Sub(m.round.Time).Seconds()
 	evicted, returned := m.charge(s)
