@@ -78,42 +78,56 @@ func delegate() error {
 	return os.WriteFile(filepath.Join(root, "cgroup.subtree_control"), []byte("+memory +io"), 0)
 }
 
-// start runs w in a cgroup of its own and returns once it has loaded its data.
-func start(t *testing.T, w Workload) string {
+// start runs the workloads in one cgroup of their own, a process each, and returns once they have loaded their data.
+func start(t *testing.T, ws []Workload) string {
 	t.Helper()
 	dir := filepath.Join(root, strings.NewReplacer("/", "_", " ", "_", ",", "").Replace(t.Name()))
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = os.Remove(dir) })
 	// The known needs are those without swap. A kernel that has none has no such file.
 	if err := os.WriteFile(filepath.Join(dir, "memory.swap.max"), []byte("0"), 0); err != nil && !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
 	}
-	w.Dir = t.TempDir()
-	spec, err := json.Marshal(w)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command("/proc/self/exe")
-	cmd.Env = append(os.Environ(), workloadEnv+"="+string(spec), cgroupEnv+"="+dir, "GOMAXPROCS=1")
-	cmd.Stderr = os.Stderr
-	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		_ = os.Remove(dir)
-	})
-	if line, err := bufio.NewReader(out).ReadString('\n'); line != "ready\n" {
-		t.Fatalf("workload did not start: %q %v", line, err)
+	for _, w := range ws {
+		w.Dir = t.TempDir()
+		spec, err := json.Marshal(w)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("/proc/self/exe")
+		cmd.Env = append(os.Environ(), workloadEnv+"="+string(spec), cgroupEnv+"="+dir, "GOMAXPROCS=1")
+		cmd.Stderr = os.Stderr
+		cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
+		out, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		})
+		if line, err := bufio.NewReader(out).ReadString('\n'); line != "ready\n" {
+			t.Fatalf("workload did not start: %q %v", line, err)
+		}
 	}
 	return dir
+}
+
+// known returns the MiB of cache that the workloads keep using, and of memory that cannot be taken from them.
+func known(ws []Workload) (cache, fixed int) {
+	for _, w := range ws {
+		cache += w.Hot + w.Warm + w.Random
+		if w.ReadBack {
+			cache += w.Stream // the piece that waits to be read
+		}
+		fixed += w.Heap + w.ColdHeap + w.Shared + w.InMemory
+	}
+	return cache, fixed
 }
 
 func config() meter.Config {
@@ -145,6 +159,9 @@ func TestRun(t *testing.T) {
 		{name: "read", w: Workload{Heap: 1, Hot: 1, Warm: 1, Cold: 1, ReadTwice: true}, files: []string{"cold", "hot"}},
 		{name: "mapped", w: Workload{Hot: 1, Cold: 1, HotMapped: true, ColdMapped: true}, files: []string{"cold", "hot"}},
 		{name: "streaming", w: Workload{Stream: 1}, files: []string{"stream0"}},
+		{name: "bursts read back", w: Workload{Stream: 1, StreamPeriod: time.Minute, ReadBack: true}, files: []string{"stream0"}},
+		{name: "shared memory", w: Workload{Shared: 1}},
+		{name: "file in memory", w: Workload{InMemory: 1}},
 		{name: "random", w: Workload{Random: 1, RandomPeriod: slice}, files: []string{"random"}},
 		{name: "nowhere for hot data", w: Workload{Hot: 1}, noDir: true, err: true},
 		{name: "no space", w: Workload{Hot: 1}, full: true, files: []string{"hot"}, err: true},
@@ -153,6 +170,8 @@ func TestRun(t *testing.T) {
 		{name: "nowhere to stream to", w: Workload{Stream: 1}, noDir: true, err: true},
 		{name: "too much heap", w: Workload{Heap: tooMuch}, err: true},
 		{name: "too much cold heap", w: Workload{ColdHeap: tooMuch}, err: true},
+		{name: "too much shared memory", w: Workload{Shared: tooMuch}, err: true},
+		{name: "too large a file in memory", w: Workload{InMemory: tooMuch}, err: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -195,11 +214,14 @@ func TestMeasuredNeed(t *testing.T) {
 	tests := []struct {
 		name   string
 		change func(*Workload)
-		burst  uint64 // MiB; the default when zero
-		limit  int    // MiB; none when zero
+		beside *Workload // a second process in the same cgroup
+		burst  uint64    // MiB; the default when zero
+		limit  int       // MiB; none when zero
 		want   meter.Phase
-		lo, hi int  // MiB of cache
-		slack  bool // part of the result may be untested
+		lo, hi int    // MiB of cache
+		slack  bool   // part of the result may be untested
+		rough  bool   // may also end unsettled, and far too high: only its use as a limit is checked
+		gap    string // why the meter gets this wrong, for now: the case fails once it no longer does
 	}{
 		{name: "read", want: meter.Settled, lo: 95, hi: 120},
 		{name: "read twice", change: func(w *Workload) { w.ReadTwice = true }, want: meter.Settled, lo: 95, hi: 120},
@@ -214,6 +236,13 @@ func TestMeasuredNeed(t *testing.T) {
 		{name: "streaming", change: func(w *Workload) { w.Stream = 4 }, want: meter.Settled, lo: 95, hi: 140, slack: true},
 		{name: "log", change: func(w *Workload) { w.Cold, w.Stream = 0, 4 }, want: meter.Settled, lo: 95, hi: 140, slack: true},
 		{name: "constrained", change: func(w *Workload) { w.Cold = 0 }, limit: 110, want: meter.Constrained},
+		{name: "stream read back", change: func(w *Workload) { w.Stream, w.ReadBack = 4, true }, want: meter.Settled, lo: 95, hi: 145, slack: true},
+		{name: "two processes", change: func(w *Workload) { *w = Workload{Heap: 25, Hot: 25, Warm: 25, Cold: 100} },
+			beside: &Workload{Heap: 25, Hot: 25, Warm: 25, Cold: 100, HotMapped: true, ColdMapped: true}, want: meter.Settled, lo: 95, hi: 120},
+		{name: "shared memory", change: func(w *Workload) { w.Shared = 100 }, want: meter.Settled, lo: 95, hi: 120},
+		{name: "file in memory, cold mmap", change: func(w *Workload) { w.ColdMapped, w.InMemory = true, 200 }, want: meter.Settled, lo: 95, hi: 120,
+			gap: "the kernel does not say how much shared memory is mapped, so mapped files go unseen and untested"},
+		{name: "bursts", change: func(w *Workload) { w.Stream, w.StreamPeriod = 30, 3*config().Horizon }, want: meter.Settled, rough: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -222,10 +251,15 @@ func TestMeasuredNeed(t *testing.T) {
 			if tt.change != nil {
 				tt.change(&w)
 			}
+			ws := []Workload{w}
+			if tt.beside != nil {
+				ws = append(ws, *tt.beside)
+			}
+			uses, heap := known(ws)
 			if tt.burst > 0 {
 				cfg.Burst = tt.burst * mib
 			}
-			dir := start(t, w)
+			dir := start(t, ws)
 			if tt.limit > 0 {
 				setLimit(t, dir, uint64(tt.limit)*mib)
 			}
@@ -241,9 +275,9 @@ func TestMeasuredNeed(t *testing.T) {
 			after := read(t, g)
 			need := got.Need(after)
 			t.Logf("in use %d, working set %d -> need %d, slack %d MiB (cache %d, known %d); %s, %d rounds, %s; evicted %d, returned %d",
-				before.Current/mib, before.WorkingSet()/mib, need/mib, got.Slack/mib, got.Cache/mib, w.Hot+w.Warm+w.Random,
+				before.Current/mib, before.WorkingSet()/mib, need/mib, got.Slack/mib, got.Cache/mib, uses,
 				got.Phase, got.Rounds, time.Since(began).Round(time.Second), got.Evicted/mib, got.Returned/mib)
-			if got.Phase != tt.want {
+			if got.Phase != tt.want && (!tt.rough || got.Phase != meter.Unsettled) {
 				t.Fatalf("phase = %s, want %s", got.Phase, tt.want)
 			}
 			if tt.want == meter.Constrained {
@@ -252,66 +286,80 @@ func TestMeasuredNeed(t *testing.T) {
 				}
 				return
 			}
-			if cache := int(got.Cache / mib); cache < tt.lo || cache > tt.hi {
-				t.Errorf("cache need = %d MiB, want %d to %d", cache, tt.lo, tt.hi)
+			if fixed := int(after.Fixed() / mib); fixed < heap {
+				t.Errorf("fixed = %d MiB, less than the %d that cannot be taken", fixed, heap)
 			}
-			if fixed := int(after.Fixed() / mib); fixed < w.Heap+w.ColdHeap {
-				t.Errorf("fixed = %d MiB, less than the heap of %d", fixed, w.Heap+w.ColdHeap)
+			var wrong []string
+			if !tt.rough {
+				if cache := int(got.Cache / mib); cache < tt.lo || cache > tt.hi {
+					wrong = append(wrong, fmt.Sprintf("cache need = %d MiB, want %d to %d", cache, tt.lo, tt.hi))
+				}
+				if got.Slack > 0 && !tt.slack {
+					wrong = append(wrong, fmt.Sprintf("slack = %d MiB, want none", got.Slack/mib))
+				}
+				if least := int((got.Cache - got.Slack) / mib); least > uses+30 {
+					wrong = append(wrong, fmt.Sprintf("cache need without slack = %d MiB, want at most %d", least, uses+30))
+				}
 			}
-			if got.Slack > 0 && !tt.slack {
-				t.Errorf("slack = %d MiB, want none", got.Slack/mib)
+			if tt.gap != "" {
+				if len(wrong) == 0 {
+					t.Fatal("the meter gets this right now: it is no gap any more")
+				}
+				t.Skipf("known gap, %s: %s", tt.gap, strings.Join(wrong, "; "))
 			}
-			if least := int((got.Cache - got.Slack) / mib); least > 130 {
-				t.Errorf("cache need without slack = %d MiB, want at most 130", least)
+			for _, w := range wrong {
+				t.Error(w)
 			}
 			if tt.burst > 0 {
 				return
 			}
 			time.Sleep(3 * w.RandomPeriod) // for what the measurement evicted to come back
-			known := need
-			if tt.slack {
-				known = after.Fixed() + uint64(w.Hot+w.Warm)*mib
+			least := need
+			if tt.slack || tt.rough {
+				least = after.Fixed() + uint64(uses)*mib
 			}
-			checkLimits(t, g, dir, need, known)
+			checkLimits(t, g, dir, need, least, max(cfg.Horizon, w.StreamPeriod))
 		})
 	}
 }
 
 // checkLimits uses the need as a limit. A little above it the workload must run undisturbed, and well below it must not:
 // that is what makes the number a need. With slack the measured need may be too high, and well below the known one counts.
-func checkLimits(t *testing.T, g *cgroup.Group, dir string, need, known uint64) {
+// Each limit is held for two windows.
+func checkLimits(t *testing.T, g *cgroup.Group, dir string, need, known uint64, window time.Duration) {
 	t.Helper()
-	above, stallAbove := reread(t, g, dir, need+need/10)
-	below, stallBelow := reread(t, g, dir, known-known/5)
-	t.Logf("re-read per second (time stalled): %.1f MiB (%.0f%%) at need + 10%%, %.1f MiB (%.0f%%) at need - 20%%",
-		above, 100*stallAbove, below, 100*stallBelow)
+	above, stallAbove, killed := reread(t, g, dir, need+need/10, window)
+	if killed {
+		t.Fatalf("the kernel killed the workload at 10%% above the need, %d MiB", (need+need/10)/mib)
+	}
+	below, stallBelow, killed := reread(t, g, dir, known-known/5, window)
+	t.Logf("re-read per second (time stalled): %.1f MiB (%.0f%%) at need + 10%%, %.1f MiB (%.0f%%) at need - 20%%, killed there: %t",
+		above, 100*stallAbove, below, 100*stallBelow, killed)
 	if above > 2 {
 		t.Errorf("re-reads %.1f MiB per second at 10%% above the need", above)
 	}
-	// On a slow disk the workload does not get to read much, but waits.
-	if below < 10*max(above, 0.5) && stallBelow < stallAbove+0.2 {
+	// On a slow disk the workload does not get to read much, but waits. One that is killed does not run either.
+	if below < 10*max(above, 0.5) && stallBelow < stallAbove+0.2 && !killed {
 		t.Errorf("re-reads only %.1f MiB per second at 20%% below the need", below)
 	}
 }
 
-// reread returns the MiB per second that the workload reads back under a limit, once it has settled under it, and the
-// share of time that it waits.
-func reread(t *testing.T, g *cgroup.Group, dir string, limit uint64) (rate, stalled float64) {
+// reread returns the MiB per second that the workload reads back under a limit, once it has settled under it, the
+// share of time that it waits, and whether the kernel has killed it.
+func reread(t *testing.T, g *cgroup.Group, dir string, limit uint64, window time.Duration) (rate, stalled float64, killed bool) {
 	t.Helper()
 	setLimit(t, dir, limit)
-	time.Sleep(config().Horizon)
+	time.Sleep(window)
 	a := read(t, g)
-	time.Sleep(config().Horizon)
+	time.Sleep(window)
 	b := read(t, g)
 	events, err := os.ReadFile(filepath.Join(dir, "memory.events"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(events), "oom_kill 0") {
-		t.Errorf("the kernel killed the workload at a limit of %d MiB", limit/mib)
-	}
 	seconds := b.Time.Sub(a.Time).Seconds()
-	return float64(b.Refaulted-a.Refaulted) / mib / seconds, max(b.MemStall-a.MemStall, b.IOStall-a.IOStall).Seconds() / seconds
+	return float64(b.Refaulted-a.Refaulted) / mib / seconds, max(b.MemStall-a.MemStall, b.IOStall-a.IOStall).Seconds() / seconds,
+		!strings.Contains(string(events), "oom_kill 0")
 }
 
 func setLimit(t *testing.T, dir string, bytes uint64) {

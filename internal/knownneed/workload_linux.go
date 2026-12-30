@@ -2,6 +2,7 @@
 package knownneed
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"fmt"
@@ -10,6 +11,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -25,13 +28,17 @@ const (
 // Warm. Cold is file data that it uses once, at the start. Sizes are MiB.
 type Workload struct {
 	Heap, ColdHeap  int
+	Shared          int // shared memory that it uses like its heap
+	InMemory        int // a file in memory, as on a tmpfs, that it writes once: like cold heap, it stays
 	Hot, Warm, Cold int
 	HotMapped       bool          // use hot and warm data through a mapping and not read()
 	ColdMapped      bool          // use cold data through a mapping and not read()
 	ReadTwice       bool          // use cold data twice, which the classic LRU takes for a need
 	Random          int           // file data used through read() a page at a time in random order, like a database's
 	RandomPeriod    time.Duration // how often it uses a page of that, on average
-	Stream          int           // MiB per second of new file data that is never used again
+	Stream          int           // new file data that arrives at once every StreamPeriod and is not used again
+	StreamPeriod    time.Duration // a second when zero
+	ReadBack        bool          // read each piece of the stream once after all, when the next one arrives
 	Dir             string        // where its files go
 }
 
@@ -49,11 +56,8 @@ func (w Workload) Run(ctx context.Context, ready func()) error {
 	if err != nil {
 		return err
 	}
-	heap, err := allocate(w.Heap)
+	heap, shared, err := w.fixed()
 	if err != nil {
-		return err
-	}
-	if _, err := allocate(w.ColdHeap); err != nil {
 		return err
 	}
 	cold.all()
@@ -67,8 +71,10 @@ func (w Workload) Run(ctx context.Context, ready func()) error {
 	loops := []*loop{
 		{data: hot, size: w.Hot * mib, period: hotPeriod},
 		{data: hot, base: w.Hot * mib, size: w.Warm * mib, period: warmPeriod},
-		{data: data{size: len(heap), use: func(off int) { heap[off]++ }}, size: len(heap), period: hotPeriod},
+		{data: written(heap), size: len(heap), period: hotPeriod},
+		{data: written(shared), size: len(shared), period: hotPeriod},
 	}
+	var last data
 	for n := 0; ctx.Err() == nil; n++ {
 		start := time.Now()
 		for _, l := range loops {
@@ -80,13 +86,27 @@ func (w Workload) Run(ctx context.Context, ready func()) error {
 				random.use(mrand.IntN(pages) * page)
 			}
 		}
-		if w.Stream > 0 && n%int(time.Second/slice) == 0 {
-			if _, err := w.create(fmt.Sprintf("stream%d", n), w.Stream); err != nil {
-				return err
-			}
+		if err := w.stream(n, &last); err != nil {
+			return err
 		}
 		time.Sleep(slice - time.Since(start))
 	}
+	return nil
+}
+
+// stream writes the piece of new data that is due in slice n, if any. last is the piece before it.
+func (w Workload) stream(n int, last *data) error {
+	if w.Stream == 0 || n%max(1, int(cmp.Or(w.StreamPeriod, time.Second)/slice)) != 0 {
+		return nil
+	}
+	f, err := w.create(fmt.Sprintf("stream%d", n), w.Stream)
+	if err != nil {
+		return err
+	}
+	if w.ReadBack {
+		last.all()
+	}
+	*last = reads(f, w.Stream)
 	return nil
 }
 
@@ -117,16 +137,55 @@ func (l *loop) advance() {
 	}
 }
 
-// allocate returns heap that is in memory and not in the Go heap.
-func allocate(size int) ([]byte, error) {
+// written is memory that is used by writing to it.
+func written(b []byte) data { return data{size: len(b), use: func(off int) { b[off]++ }} }
+
+// reads is the start of a file, used through read().
+func reads(f *os.File, size int) data {
+	b := make([]byte, 1)
+	return data{size: size * mib, use: func(off int) { _, _ = f.ReadAt(b, int64(off)) }}
+}
+
+// fixed allocates what cannot be taken from the workload without swap, and returns the parts that it keeps using.
+func (w Workload) fixed() (heap, shared []byte, err error) {
+	const private = syscall.MAP_PRIVATE | syscall.MAP_ANON
+	if heap, err = allocate(-1, w.Heap, private); err != nil {
+		return nil, nil, err
+	}
+	if _, err = allocate(-1, w.ColdHeap, private); err != nil {
+		return nil, nil, err
+	}
+	if shared, err = allocate(-1, w.Shared, syscall.MAP_SHARED|syscall.MAP_ANON); err != nil {
+		return nil, nil, err
+	}
+	return heap, shared, inMemory(w.InMemory)
+}
+
+// allocate returns memory that is resident and not in the Go heap.
+func allocate(fd, size, flags int) ([]byte, error) {
 	if size == 0 {
 		return nil, nil
 	}
-	b, err := syscall.Mmap(-1, 0, size*mib, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_PRIVATE|syscall.MAP_ANON)
+	b, err := syscall.Mmap(fd, 0, size*mib, syscall.PROT_READ|syscall.PROT_WRITE, flags)
 	for off := 0; off < len(b); off += page {
 		b[off] = 1
 	}
 	return b, err
+}
+
+// inMemory fills a file that has no disk behind it and leaves it unmapped, as a file on a tmpfs is once written.
+func inMemory(size int) error {
+	if size == 0 {
+		return nil
+	}
+	// Without a file, the mapping fails. The file stays open, and so in memory, for as long as the process lives.
+	fd, _ := unix.MemfdCreate("in-memory", 0)
+	_ = syscall.Ftruncate(fd, int64(size)*mib)
+	b, err := allocate(fd, size, syscall.MAP_SHARED)
+	if err != nil {
+		return err
+	}
+	return syscall.Munmap(b)
 }
 
 // create writes a file, leaving its pages clean and in the page cache.
@@ -161,6 +220,5 @@ func (w Workload) open(name string, size int, mapped bool) (data, error) {
 		var sink byte
 		return data{size: size * mib, use: func(off int) { sink ^= m[off] }}, err
 	}
-	b := make([]byte, 1)
-	return data{size: size * mib, use: func(off int) { _, _ = f.ReadAt(b, int64(off)) }}, nil
+	return reads(f, size), nil
 }
