@@ -31,8 +31,13 @@ jobs:
       - run: make test
 
   kernel:
+    name: kernel (${{ matrix.lru }} LRU)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        lru: [multi-generational, classic]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -41,6 +46,11 @@ jobs:
         with:
           go-version-file: go.mod
           check-latest: true
+      - name: Switch to the classic LRU
+        if: matrix.lru == 'classic'
+        run: |
+          echo 0 | sudo tee /sys/kernel/mm/lru_gen/enabled
+          test "$(cat /sys/kernel/mm/lru_gen/enabled)" = 0x0000
       - name: Describe the machine
         run: |
           uname -srm
