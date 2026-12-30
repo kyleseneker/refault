@@ -206,7 +206,8 @@ func (m *Meter) arrive(s cgroup.Sample) {
 // baseline ends the wait that shows how the cgroup behaves undisturbed.
 func (m *Meter) baseline(s cgroup.Sample) {
 	elapsed := s.Time.Sub(m.mark.Time).Seconds()
-	reread := float64(s.Refaulted - m.mark.Refaulted)
+	// What comes back although nothing was evicted was evicted before, perhaps by another measurement. That will end.
+	reread := min(float64(s.Refaulted-m.mark.Refaulted), float64(s.Evicted-m.mark.Evicted))
 	m.reread = reread / elapsed
 	m.ahead = float64(m.mark.Cache()) - float64(s.Evicted-m.mark.Evicted)
 	m.added = arrived(m.mark, s)
@@ -215,7 +216,7 @@ func (m *Meter) baseline(s cgroup.Sample) {
 	switch {
 	case short(reread, 1, s):
 		m.finish(Constrained, s)
-	case s.Cache() < minCache:
+	case s.Cache() < minCache && m.most < minCache:
 		m.finish(Settled, s)
 	case m.stall > maxStall && m.cfg.StallBudget < 1:
 		m.finish(Unsettled, s)

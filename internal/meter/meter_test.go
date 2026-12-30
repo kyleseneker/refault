@@ -19,11 +19,12 @@ const (
 
 // chunk is a mebibyte of file data that is used once every period, or never again when period is zero.
 type chunk struct {
-	period   time.Duration
-	mapped   bool
-	resident bool
-	used     time.Time
-	loaded   time.Time
+	period    time.Duration
+	mapped    bool
+	resident  bool
+	temporary bool // part of a file that is deleted again
+	used      time.Time
+	loaded    time.Time
 }
 
 // sim is a cgroup whose kernel evicts chunks in the order that victim prefers.
@@ -45,6 +46,7 @@ type sim struct {
 	busyFor  float64               // the share of that time in which a task waits for them; all of it when zero
 	inflow   int                   // new chunks per second, used once
 	bursts   map[time.Duration]int // new chunks that come at once, by the time since the start
+	file     int                   // chunks of a temporary file that is there for 10 s of every 30, from the 15th on
 	slab     uint64                // reclaimable kernel caches, which nothing evicts here
 	waiting  float64               // share of the time that another task waits for the disk anyway
 	count    cgroup.Sample         // the counters
@@ -100,6 +102,12 @@ func (k *sim) advance(d time.Duration) {
 	}
 	for range int(float64(k.inflow)*d.Seconds()) + k.bursts[k.now.Sub(time.Unix(1000, 0))] {
 		k.chunks = append(k.chunks, &chunk{resident: true, used: k.now, loaded: k.now})
+	}
+	k.chunks = slices.DeleteFunc(k.chunks, func(c *chunk) bool { return c.temporary })
+	if (k.now.Sub(time.Unix(1000, 0))+15*s)%(30*s) < 10*s {
+		for range k.file {
+			k.chunks = append(k.chunks, &chunk{resident: true, temporary: true, used: k.now, loaded: k.now})
+		}
 	}
 	before := k.count.IOStall
 	defer func() { // a wait shows only while the other task does not wait
@@ -212,6 +220,17 @@ func TestStep(t *testing.T) {
 		{name: "already short of memory", sizes: map[time.Duration]int{5 * s: 300},
 			setup: func(k *sim, _ *Config) { k.limit = 200 },
 			want:  Constrained, lo: 200, hi: 200},
+		{name: "measured before, and what that evicted still comes back", sizes: map[time.Duration]int{180 * s: 100, 0: 60},
+			setup: func(k *sim, _ *Config) {
+				spread(k)
+				for i, c := range k.chunks {
+					c.resident = c.period == 0 || i%2 == 0
+				}
+			},
+			want: Settled, lo: 95, hi: 160, returned: 300},
+		{name: "a temporary file that is not there at the end of the baseline", sizes: map[time.Duration]int{},
+			setup: func(k *sim, _ *Config) { k.file = 100 },
+			want:  Settled, lo: 100, hi: 100, slack: Slack{Room: 100}},
 		{name: "short of memory since the first round", sizes: map[time.Duration]int{s: 100, 0: 200},
 			setup: func(k *sim, _ *Config) { k.limit, k.limitAt = 60, 70*s },
 			want:  Constrained, lo: 60, hi: 60, returned: 10000},
