@@ -46,12 +46,13 @@ disk, PostgreSQL was slower at 1,650.
 
 Early. It has been tested with synthetic workloads on Linux 6.15 (arm64) with the multi-generational LRU and on 7.0
 (x86) with that and with the classic LRU, with the three applications above on 6.15, and on a one-node
-[kind](https://kind.sigs.k8s.io) cluster (Kubernetes 1.37, containerd), where the manifest below ran as it is. Pods that
-read, map or hold data settled within 2 MiB of their need, also with two processes or with shared memory in use. One
-that streams new data came out far too high, and one that writes it in bursts sometimes too low. Both are fixed since,
-but tested only outside a cluster. For what can still come out wrong, see [Limits](#limits). On a machine with swap
-(7.0), measuring a container with 150 MiB of unused heap put nothing in swap. It has not run on nodes that enforce
-SELinux or AppArmor on containers, or in production.
+[kind](https://kind.sigs.k8s.io) cluster (Kubernetes 1.37, containerd), where the manifest below ran as it is. There,
+six pods that read, map or hold data, one of them with a file in memory, came out within 2 MiB of the cache they use.
+One with too low a limit was reported as `constrained`. One that uses 150 MiB and streams 4 MiB/s of new data came out
+at 409, with 225 of it as slack. Pods that write in bursts were last tested in a cluster before that was fixed. For what
+can still come out wrong, see [Limits](#limits). On a machine with swap (7.0), measuring a container with 150 MiB of
+unused heap put nothing in swap. It has not run on nodes that enforce SELinux or AppArmor on containers, or in
+production.
 
 ## Measure one cgroup
 
@@ -164,7 +165,7 @@ classic LRU took what it was asked for.
 - The need covers data used within the horizon. A job that runs once an hour needs more than its measurement says. With
   the limit above, Prometheus took over a minute for its start and a burst of queries over older data, not 5 seconds.
 - New data that is written and never read, such as a write-ahead log, counts as needed for one horizon. With the default
-  horizon, a container that uses 150 MiB all the time came out at 353 to 360 when it also wrote 4 MiB/s and at 565 with
+  horizon, a container that uses 150 MiB all the time came out at 353 to 409 when it also wrote 4 MiB/s and at 565 with
   8. The kernel's counters do not tell such data from data in use, so refault reports it as slack and does not subtract
   it. Log from before the measurement is not always in the slack.
 - Do not subtract it either. Two such containers that wrote 180 MiB every 45 seconds and 600 every 150 seconds came out
