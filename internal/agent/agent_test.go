@@ -164,6 +164,7 @@ func TestTrack(t *testing.T) {
 		after    time.Duration
 		finished []string // containers with a result by then
 		times    int      // how often they were measured by then, or any number when zero
+		spared   bool     // whether nothing was evicted by then
 		log      string
 	}{
 		{name: "measures one after the other", groups: map[string]*group{"a": {cache: 100 * mib}, "b": {cache: 100 * mib}},
@@ -176,8 +177,10 @@ func TestTrack(t *testing.T) {
 			after: time.Hour, finished: []string{"a"}, times: 1},
 		{name: "measures a new container again as it ages", groups: map[string]*group{"a": {cache: 100 * mib}}, age: time.Second,
 			after: time.Hour, finished: []string{"a"}, times: 3},
-		{name: "measures it no more often for a clock that is behind", groups: map[string]*group{"a": {cache: 100 * mib}}, age: -24 * time.Hour,
-			after: 5 * time.Minute, finished: []string{"a"}, times: 1},
+		{name: "leaves a container alone that may be loading", groups: map[string]*group{"a": {cache: 100 * mib}}, age: time.Second,
+			after: 4 * time.Minute, spared: true},
+		{name: "does so no longer for a clock that is behind", groups: map[string]*group{"a": {cache: 100 * mib}}, age: -24 * time.Hour,
+			after: 12 * time.Minute, finished: []string{"a"}, times: 1},
 		{name: "waits for a calm node", groups: map[string]*group{"a": {}},
 			pressure: func(time.Duration) float64 { return 0.5 }, after: 30 * time.Minute},
 		{name: "stops when the node gets busy and tries again", groups: map[string]*group{"a": {cache: 100 * mib}},
@@ -223,6 +226,9 @@ func TestTrack(t *testing.T) {
 						got = append(got, id)
 					}
 					s, _ := c.group.Read()
+					if tt.spared && s.Evicted > 0 {
+						t.Errorf("%s: evicted %d bytes", id, s.Evicted)
+					}
 					if counted := c.evicted + c.current.Evicted; !c.measuring && counted != s.Evicted {
 						t.Errorf("%s: counted %d bytes of the %d evicted", id, counted, s.Evicted)
 					}
