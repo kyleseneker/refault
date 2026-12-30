@@ -146,6 +146,11 @@ func TestStep(t *testing.T) {
 			}
 		}
 	}
+	spread := func(k *sim) { // use of the data spreads over its period
+		for i, c := range k.chunks {
+			c.used = k.now.Add(-time.Duration(i%100) * c.period / 100)
+		}
+	}
 	tests := []struct {
 		name     string
 		sizes    map[time.Duration]int // MiB used once every period
@@ -163,7 +168,16 @@ func TestStep(t *testing.T) {
 		{name: "no cache", want: Settled},
 		{name: "new data streams through", sizes: map[time.Duration]int{s: 200, 0: 300},
 			setup: func(k *sim, _ *Config) { k.inflow = 1 },
-			want:  Settled, lo: 195, hi: 320, slack: 142, returned: 200},
+			want:  Settled, lo: 195, hi: 320, slack: 113, returned: 200},
+		{name: "new data faster than the first evictions", sizes: map[time.Duration]int{s: 100, 0: 200},
+			setup: func(k *sim, _ *Config) { k.inflow = 4 },
+			want:  Settled, lo: 340, hi: 345, slack: 240, returned: 200},
+		{name: "new data under a limit", sizes: map[time.Duration]int{s: 10, 0: 590},
+			setup: func(k *sim, _ *Config) { k.inflow, k.limit = 4, 600 },
+			want:  Settled, lo: 250, hi: 300, slack: 300},
+		{name: "new data that fills the limit within a horizon", sizes: map[time.Duration]int{s: 10, 0: 590},
+			setup: func(k *sim, _ *Config) { k.inflow, k.limit = 16, 600 },
+			want:  Settled, lo: 600, hi: 600, slack: 600},
 		{name: "a log behind the data", sizes: map[time.Duration]int{30 * s: 2000},
 			setup: func(k *sim, _ *Config) { k.victim, k.inflow = firstIn, 2 },
 			want:  Settled, lo: 2500, hi: 2600, slack: 570, returned: 1000},
@@ -190,6 +204,12 @@ func TestStep(t *testing.T) {
 		{name: "other jobs keep the disk busy to the end", sizes: map[time.Duration]int{s: 100, 0: 200},
 			setup: func(k *sim, _ *Config) { k.busy = time.Hour },
 			want:  Unsettled, lo: 250, hi: 300},
+		{name: "new data in a database", sizes: map[time.Duration]int{s: 20, 180 * s: 300, 0: 60},
+			setup: func(k *sim, _ *Config) { spread(k); k.inflow = 2 },
+			want:  Settled, lo: 320, hi: 740, slack: 411, returned: 350},
+		{name: "new data while other jobs keep the disk busy", sizes: map[time.Duration]int{s: 100, 0: 200},
+			setup: func(k *sim, _ *Config) { k.inflow, k.busy = 4, 10*time.Minute },
+			want:  Settled, lo: 340, hi: 345, slack: 240, returned: 200},
 		{name: "cold data behind hot data", sizes: map[time.Duration]int{s: 100, 0: 200}, setup: mapped(idle),
 			want: Settled, lo: 100, hi: 120, returned: 600},
 		{name: "cold data behind more hot data than the burst", sizes: map[time.Duration]int{s: 100, 0: 200},
@@ -207,13 +227,8 @@ func TestStep(t *testing.T) {
 			setup: func(k *sim, c *Config) { mapped(func(*chunk) bool { return true })(k, c); k.noFaults = true },
 			want:  Settled, lo: 100, hi: 120, returned: 100},
 		{name: "cold data behind data used every few minutes", sizes: map[time.Duration]int{180 * s: 100, 0: 60},
-			setup: func(k *sim, c *Config) {
-				mapped(idle)(k, c)
-				for i, c := range k.chunks {
-					c.used = k.now.Add(-time.Duration(i%100) * c.period / 100)
-				}
-			},
-			want: Settled, lo: 95, hi: 110, returned: 300},
+			setup: func(k *sim, c *Config) { mapped(idle)(k, c); spread(k) },
+			want:  Settled, lo: 95, hi: 110, returned: 300},
 		{name: "hot data behind hot data", sizes: map[time.Duration]int{s: 100, 2 * s: 100},
 			setup: mapped(func(c *chunk) bool { return c.period == 2*s }),
 			want:  Settled, lo: 200, hi: 200, returned: 250},

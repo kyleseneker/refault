@@ -102,8 +102,10 @@ type Meter struct {
 	round cgroup.Sample // start of the current round
 
 	step      float64  // share of the cache to evict per round
+	refill    float64  // most to evict on top of that to keep up with new data, as a share of the cache
 	target    uint64   // bytes to evict this round
 	asked     uint64   // bytes asked for this round
+	behind    bool     // the target is too low to keep up with new data
 	digging   bool     // this round is a burst
 	overspent bool     // this round went over the stall budget
 	regrown   uint64   // bytes that were mapped again this round
@@ -124,7 +126,7 @@ type Meter struct {
 
 // New starts a measurement.
 func New(cfg Config) *Meter {
-	return &Meter{cfg: cfg, step: cfg.FirstStep, status: Status{Phase: Baseline}}
+	return &Meter{cfg: cfg, step: cfg.FirstStep, refill: cfg.MaxStep, status: Status{Phase: Baseline}}
 }
 
 // Status returns the progress so far.
@@ -158,7 +160,7 @@ func (m *Meter) baseline(s cgroup.Sample) {
 	reread := float64(s.Refaulted - m.mark.Refaulted)
 	m.reread = reread / elapsed
 	m.ahead = float64(m.mark.Cache()) - float64(s.Evicted-m.mark.Evicted)
-	m.added = max(0, float64(s.Cache())-float64(m.mark.Cache()))
+	m.added = arrived(m.mark, s)
 	m.inflow = m.added / elapsed
 	m.stall = stallShare(m.mark, s)
 	switch {
@@ -178,8 +180,9 @@ func (m *Meter) begin(s cgroup.Sample) {
 	m.asked, m.regrown, m.overspent, m.digging = 0, 0, false, false
 	// A cgroup that streams new data through its cache refills it during the round. Evict that much on top.
 	cache := float64(s.Cache())
-	refill := min(m.inflow*(m.cfg.Horizon+m.cfg.Horizon/evictPart).Seconds(), m.cfg.MaxStep*cache)
-	m.target = min(max(uint64(m.step*cache+refill), minEvict), s.Cache())
+	refill, most := m.inflow*(m.cfg.Horizon+m.cfg.Horizon/evictPart).Seconds(), m.refill*cache
+	m.behind = refill > most && m.refill < 1
+	m.target = min(max(uint64(m.step*cache+min(refill, most)), minEvict), s.Cache())
 }
 
 // dig begins a round that evicts, at once, all the data that is not mapped and a step more.
@@ -252,7 +255,7 @@ func (m *Meter) judge(s cgroup.Sample) {
 	reread := float64(s.Refaulted - m.round.Refaulted)
 	shrunk := float64(m.round.Cache()) - float64(s.Cache())
 	returned := max(0, reread-m.reread*elapsed)
-	added := max(0, evicted-reread-shrunk)
+	added := arrived(m.round, s)
 	m.inflow = added / elapsed
 	m.added += added
 	m.ahead -= evicted
@@ -281,6 +284,9 @@ func (m *Meter) judge(s cgroup.Sample) {
 		}
 	}
 	switch {
+	case kept && m.behind:
+		// The cache is no smaller because new data came in as fast. That says nothing about the rest, so evict more.
+		m.refill = min(m.refill*2, 1)
 	case untested:
 	case share >= m.cfg.Returned:
 		tested := 1.0
@@ -309,7 +315,7 @@ func (m *Meter) bounced(tested float64, mapped bool) {
 func (m *Meter) progressed(share float64) {
 	m.bounces, m.mapped = 0, false
 	if share < m.cfg.Returned/5 {
-		m.step = min(m.step*2, m.cfg.MaxStep)
+		m.step, m.refill = min(m.step*2, m.cfg.MaxStep), min(m.refill*2, 1)
 	}
 	if m.digging {
 		m.bounces = float64(m.cfg.Confirm - 1) // the next bounce means the same, so dig again without waiting for more
@@ -336,8 +342,14 @@ func (m *Meter) finish(p Phase, s cgroup.Sample) {
 	m.status.Phase, m.status.Finished = p, s.Time
 	m.status.Cache = s.Cache() - front(s) + max(front(s), m.front)
 	if p == Settled {
-		m.status.Slack = min(m.hidden(s)+m.waiting(s)+m.queued, m.status.Cache)
+		waiting := max(m.waiting(s), worthTesting(arrived(m.mark, s), s)) // nothing was evicted since the mark
+		m.status.Slack = min(m.hidden(s)+waiting+m.queued, m.status.Cache)
 	}
+}
+
+// arrived is the new data, in bytes, that came into the cache from a to b, not counting what was read back.
+func arrived(a, b cgroup.Sample) float64 {
+	return max(0, float64(b.Cache())-float64(a.Cache())+float64(b.Evicted-a.Evicted)-float64(b.Refaulted-a.Refaulted))
 }
 
 // stallShare is the share of the time from a to b that tasks spent waiting for memory or IO, whichever was more.
