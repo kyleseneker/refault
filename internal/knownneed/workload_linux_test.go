@@ -243,6 +243,7 @@ func TestMeasuredNeed(t *testing.T) {
 		change func(*Workload)
 		beside *Workload // a second process in the same cgroup
 		burst  uint64    // MiB; the default when zero
+		budget float64   // share of the time that a round may stall; that of config when zero
 		limit  int       // MiB; none when zero
 		want   meter.Phase
 		lo, hi int    // MiB of cache
@@ -255,7 +256,8 @@ func TestMeasuredNeed(t *testing.T) {
 		{name: "mmap", change: func(w *Workload) { w.HotMapped, w.ColdMapped = true, true }, want: meter.Settled, lo: 95, hi: 120},
 		{name: "hot read, cold mmap", change: func(w *Workload) { w.ColdMapped = true }, want: meter.Settled, lo: 95, hi: 120},
 		{name: "hot read, cold mmap, no burst", change: func(w *Workload) { w.ColdMapped = true }, burst: 1, want: meter.Settled, lo: 95, hi: 305, slack: true},
-		{name: "random read, cold mmap", change: func(w *Workload) {
+		// Its reads wait for each other. With no stall budget, data that a slow disk holds up would pass for cold.
+		{name: "random read, cold mmap", budget: 0.3, change: func(w *Workload) {
 			*w = Workload{Heap: 150, Random: 100, RandomPeriod: 3 * config().Horizon, Cold: 60, ColdMapped: true}
 		}, want: meter.Settled, lo: 80, hi: 120},
 		{name: "streaming", change: func(w *Workload) { w.Stream = 4 }, want: meter.Settled, lo: 95, hi: 140, slack: true},
@@ -287,6 +289,9 @@ func TestMeasuredNeed(t *testing.T) {
 			uses, heap := known(ws)
 			if tt.burst > 0 {
 				cfg.Burst = tt.burst * mib
+			}
+			if tt.budget > 0 {
+				cfg.StallBudget = tt.budget
 			}
 			dir := start(t, ws)
 			if tt.limit > 0 {
@@ -329,7 +334,7 @@ func TestMeasuredNeed(t *testing.T) {
 				wrong = append(wrong, fmt.Sprintf("cache need without slack = %d MiB, want at most %d", least, uses+30))
 			}
 			if tt.burst == 0 {
-				time.Sleep(3 * w.RandomPeriod) // for what the measurement evicted to come back
+				refill(t, g, w.RandomPeriod)
 				least := need
 				if tt.slack {
 					least = after.Fixed() + uint64(uses)*mib
@@ -343,6 +348,18 @@ func TestMeasuredNeed(t *testing.T) {
 				t.Error(w)
 			}
 		})
+	}
+}
+
+// refill waits until next to nothing of what the measurement evicted still comes back. On a slow disk that takes a while.
+func refill(t *testing.T, g *cgroup.Group, period time.Duration) {
+	t.Helper()
+	for range 16 {
+		before := read(t, g).Refaulted
+		time.Sleep(period)
+		if read(t, g).Refaulted-before < mib {
+			return
+		}
 	}
 }
 
