@@ -79,9 +79,20 @@ type Status struct {
 	Evicted  uint64    // bytes taken from the cgroup over the measurement
 	Returned uint64    // bytes the cgroup read back
 	Cache    uint64    // bytes of cache needed, once done
-	Slack    uint64    // bytes of Cache that were never offered for eviction: the need may be lower by up to this
+	Slack    Slack     // the part of Cache that was never offered for eviction
 	Finished time.Time // when it ended
 }
+
+// Slack is cache that counts as needed though it could not be tested, in bytes, by the reason why. The need may be lower
+// by up to the total.
+type Slack struct {
+	Mapped uint64 // mapped data that no eviction reached: it may be in use or not
+	New    uint64 // new data that has not had its turn for eviction: a log, or a burst whose room the next one needs
+	Room   uint64 // room on top for a burst like the largest that was seen, which is not in the cache any more
+}
+
+// Total is the sum of the parts.
+func (s Slack) Total() uint64 { return s.Mapped + s.New + s.Room }
 
 // Need is the memory the cgroup needs given a current sample. It holds only for a finished measurement.
 func (s Status) Need(now cgroup.Sample) uint64 {
@@ -374,7 +385,10 @@ func (m *Meter) finish(p Phase, s cgroup.Sample) {
 	m.status.Cache = m.counted(s) + room
 	if p == Settled {
 		waiting := max(m.waiting(s), worthTesting(arrived(m.mark, s), s), room) // nothing was evicted since the mark
-		m.status.Slack = min(m.hidden(s)+waiting+m.queued, m.status.Cache)
+		slack := Slack{Mapped: m.hidden(s), Room: room}
+		// What waits may be the burst that the room is for. Neither that nor what is mapped counts twice.
+		slack.New = min(waiting-room+m.queued, m.status.Cache-slack.Total())
+		m.status.Slack = slack
 	}
 }
 

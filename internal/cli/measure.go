@@ -18,11 +18,19 @@ type report struct {
 	Fixed      uint64      `json:"fixed"`
 	Cache      uint64      `json:"cache"`
 	Slack      uint64      `json:"slack"`
+	SlackParts slackParts  `json:"slackParts"`
 	Usage      uint64      `json:"usageBefore"`
 	WorkingSet uint64      `json:"workingSetBefore"`
 	Rounds     int         `json:"rounds"`
 	Evicted    uint64      `json:"evicted"`
 	Returned   uint64      `json:"returned"`
+}
+
+// slackParts is a meter.Slack, whose parts add up to the slack of the report.
+type slackParts struct {
+	Mapped uint64 `json:"mapped"`
+	New    uint64 `json:"new"`
+	Room   uint64 `json:"room"`
 }
 
 func measure(ctx context.Context, args []string, stdout, stderr io.Writer) error {
@@ -51,7 +59,8 @@ func measure(ctx context.Context, args []string, stdout, stderr io.Writer) error
 		return err
 	}
 	r := report{
-		Result: status.Phase, Need: status.Need(last), Fixed: last.Fixed(), Cache: status.Cache, Slack: status.Slack,
+		Result: status.Phase, Need: status.Need(last), Fixed: last.Fixed(), Cache: status.Cache,
+		Slack: status.Slack.Total(), SlackParts: slackParts(status.Slack),
 		Usage: first.Current, WorkingSet: first.WorkingSet(),
 		Rounds: status.Rounds, Evicted: status.Evicted, Returned: status.Returned,
 	}
@@ -66,16 +75,29 @@ func (r report) print(w io.Writer, cfg *meter.Config) error {
 		_, err := fmt.Fprintf(w, "need: more than the %d MiB in use; it is already short of memory\n", mib(r.Need))
 		return err
 	}
-	slack := ""
+	slack, parts := "", ""
 	if r.Slack > 0 {
 		slack = fmt.Sprintf(" (up to %d MiB of it untested)", mib(r.Slack))
+		parts = "untested:\n"
+	}
+	for _, p := range []struct {
+		bytes uint64
+		what  string
+	}{
+		{r.SlackParts.Mapped, "mapped files that no eviction reached, in use or not"},
+		{r.SlackParts.New, "new data that had no turn for eviction, in use or not"},
+		{r.SlackParts.Room, "room for a burst of new data like the largest one seen"},
+	} {
+		if p.bytes > 0 {
+			parts += fmt.Sprintf("  %6d MiB %s\n", mib(p.bytes), p.what)
+		}
 	}
 	_, err := fmt.Fprintf(w, `need: %d MiB%s
   %6d MiB heap and other fixed memory
   %6d MiB cache used within %s
-before: %d MiB in use, working set %d MiB
+%sbefore: %d MiB in use, working set %d MiB
 cost: %d MiB read back after eviction
-`, mib(r.Need), slack, mib(r.Fixed), mib(r.Cache), cfg.Horizon, mib(r.Usage), mib(r.WorkingSet), mib(r.Returned))
+`, mib(r.Need), slack, mib(r.Fixed), mib(r.Cache), cfg.Horizon, parts, mib(r.Usage), mib(r.WorkingSet), mib(r.Returned))
 	return err
 }
 

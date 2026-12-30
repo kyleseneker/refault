@@ -64,11 +64,12 @@ func TestPrint(t *testing.T) {
 	const m = 1 << 20
 	r := report{Result: meter.Settled, Need: 154 * m, Fixed: 54 * m, Cache: 100 * m, Usage: 354 * m, WorkingSet: 53 * m, Returned: 56 * m}
 	untested, constrained := r, r
-	untested.Slack = 20 * m
+	untested.Slack, untested.SlackParts = 20*m, slackParts{Mapped: 12 * m, New: 5 * m, Room: 3 * m}
 	constrained.Result = meter.Constrained
-	const rest = `      54 MiB heap and other fixed memory
+	const parts = `      54 MiB heap and other fixed memory
      100 MiB cache used within 1m0s
-before: 354 MiB in use, working set 53 MiB
+`
+	const rest = `before: 354 MiB in use, working set 53 MiB
 cost: 56 MiB read back after eviction
 `
 	tests := []struct {
@@ -76,8 +77,12 @@ cost: 56 MiB read back after eviction
 		r    report
 		want string
 	}{
-		{name: "settled", r: r, want: "need: 154 MiB\n" + rest},
-		{name: "partly untested", r: untested, want: "need: 154 MiB (up to 20 MiB of it untested)\n" + rest},
+		{name: "settled", r: r, want: "need: 154 MiB\n" + parts + rest},
+		{name: "partly untested", r: untested, want: "need: 154 MiB (up to 20 MiB of it untested)\n" + parts + `untested:
+      12 MiB mapped files that no eviction reached, in use or not
+       5 MiB new data that had no turn for eviction, in use or not
+       3 MiB room for a burst of new data like the largest one seen
+` + rest},
 		{name: "constrained", r: constrained, want: "need: more than the 154 MiB in use; it is already short of memory\n"},
 	}
 	for _, tt := range tests {

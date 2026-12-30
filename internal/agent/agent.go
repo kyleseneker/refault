@@ -113,7 +113,7 @@ func (a *Agent) track(ctx context.Context, c *container, log *slog.Logger) {
 		pause := a.cfg.Every
 		switch {
 		case err == nil:
-			log.Info("measured", "result", status.Phase, "cache", status.Cache, "slack", status.Slack,
+			log.Info("measured", "result", status.Phase, "cache", status.Cache, "slack", status.Slack.Total(),
 				"evicted", status.Evicted, "returned", status.Returned, "rounds", status.Rounds)
 		case errors.Is(err, errBusy):
 			pause = a.cfg.Meter.Horizon

@@ -81,6 +81,7 @@ SELinux or AppArmor on host paths may need an exception.
 |---|---|
 | `refault_container_need_bytes` | What the container needs: its fixed memory now and its measured cache |
 | `refault_container_need_slack_bytes` | Part of the need that could not be tested. The true need may be lower by up to this |
+| `refault_container_need_slack_part_bytes` | The same by `part`: `mapped` for mapped files that no eviction reached, `new` for new data that has not had its turn, `room` for a burst that has come and gone |
 | `refault_container_result` | `settled`, `unsettled` (use kept changing or stalls kept getting in the way, the need is a high estimate) or `constrained` (needs more than it has: raise its limit and measure again) |
 | `refault_container_returned_bytes_total` | What measuring cost the container: data it had to read again |
 
@@ -115,6 +116,11 @@ of its share. If that was not enough and the cache did not shrink, the round say
 evicts more. New data also queues for eviction behind older data. What arrives during a measurement and may not have had
 its turn is reported as slack too. And new data needs room when it arrives, so the need has room for the most that one
 horizon of the measurement brought, even if the last one brought less. That room is slack as well.
+
+The slack comes in these three parts, because they mean different things. Mapped files that were out of reach may be all
+in use or all idle; a larger `-burst` may tell. New data may be a log that nobody reads, but also a burst that is still
+in the cache and whose room the next one needs. Room is for a burst that is already gone, and the next one needs that
+too. An `unsettled` measurement reports no slack, and is uncertain as a whole.
 
 ## What it costs
 

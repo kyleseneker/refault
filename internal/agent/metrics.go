@@ -15,6 +15,9 @@ var (
 		"Memory the container needs: heap and other fixed memory now, and the cache it was measured to use within a horizon.")
 	slackDesc = desc("need_slack_bytes",
 		"Part of the need that could not be tested. The true need may be lower by up to this.")
+	slackPartDesc = desc("need_slack_part_bytes",
+		"The slack by the reason why it could not be tested: mapped data that no eviction reached, new data that has not "+
+			"had its turn, or room for a burst of new data that has come and gone.", "part")
 	cacheDesc = desc("cache_need_bytes",
 		"Page cache that the container uses within a horizon.")
 	resultDesc = desc("result",
@@ -72,7 +75,10 @@ func (c *container) collect(ch chan<- prometheus.Metric) {
 		return
 	}
 	emit(needDesc, prometheus.GaugeValue, float64(c.result.Need(s)))
-	emit(slackDesc, prometheus.GaugeValue, float64(c.result.Slack))
+	emit(slackDesc, prometheus.GaugeValue, float64(c.result.Slack.Total()))
+	emit(slackPartDesc, prometheus.GaugeValue, float64(c.result.Slack.Mapped), "mapped")
+	emit(slackPartDesc, prometheus.GaugeValue, float64(c.result.Slack.New), "new")
+	emit(slackPartDesc, prometheus.GaugeValue, float64(c.result.Slack.Room), "room")
 	emit(cacheDesc, prometheus.GaugeValue, float64(c.result.Cache))
 	emit(resultDesc, prometheus.GaugeValue, 1, string(c.result.Phase))
 	emit(measuredDesc, prometheus.GaugeValue, float64(c.result.Finished.Unix()))
