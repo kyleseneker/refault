@@ -139,8 +139,9 @@ fast while measured as unmeasured instances beside it. The 95th percentile of Po
 
 A round stops evicting once tasks have waited for memory or IO for 5% more of the time than before, whoever causes it.
 It then counts only for the part that it got to test. A wait does not show while another task waits anyway, so if some
-task already waits half of the time, what shows counts double. refault never changes a limit, never kills anything and
-never asks for heap to be swapped out.
+task already waits half of the time, what shows counts double. To see such waits, refault uses about 0.6% of a CPU for
+each container that it is measuring. It never changes a limit, never kills anything and never asks for heap to be
+swapped out.
 
 ## Limits
 
@@ -172,12 +173,13 @@ never asks for heap to be swapped out.
   `unsettled`, with a figure that is too high.
 - A container whose tasks wait for the disk most of the time even before it is measured often ends `unsettled`, with a
   figure that is too high. Above 90% of the time it always does.
-- The figure can also be far too low then, if that waiting stops during the measurement. On a disk limited to 120 reads
-  per second, a container that uses 100 MiB of files came out at 10 to 61 of cache in five of six runs, all `settled`.
-  This was measured with a horizon of 2.5 seconds.
+- If that waiting stops during the measurement, the limit on stalls is too generous for the rest of it, and the figure
+  may be too low. In 48 runs on a disk limited to 120 reads per second, none was more than 8% too low.
 - The kernel understates how long tasks wait, more so the more CPUs a machine has. It averages the waiting over the CPUs
-  on which a task waited. A thread that was blocked on the disk 97% of the time showed as 24% when it could use 7 CPUs,
-  and as 97% when it could use one. So the 5% above can be several times as much for a container with few threads.
+  on which a task ran or waited, so a thread that moves between them shows as less. refault makes it do so 50 times a
+  second, which leaves little time to move. A thread that always waited for the disk and could use 7 CPUs then showed
+  as 81 to 98%, instead of 21 to 23%. Some of the waiting is still lost: a thread that waited 20% of the time showed as
+  13%. So the 5% above can be more for a container with few threads.
 - Page cache is charged to the first container that reads a file. A shared file counts for that one only.
 - On a node with swap, a kernel before 6.11 cannot be told to spare the heap, and refault refuses to measure.
 

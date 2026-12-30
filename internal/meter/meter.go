@@ -444,14 +444,20 @@ func stallShare(a, b cgroup.Sample) float64 {
 type Group interface {
 	Read() (cgroup.Sample, error)
 	Reclaim(bytes uint64) error
+	// Poll makes the stall times of later samples more accurate the more often it is called.
+	Poll()
 }
+
+// pollEvery is how often Run polls. Each time takes a tenth of a millisecond.
+const pollEvery = 20 * time.Millisecond
 
 // Run measures g to the end. It samples it every tick and reports each step to progress, which may be nil. Once ctx is
 // done, which progress may see to, it evicts nothing more.
 func Run(ctx context.Context, g Group, cfg Config, tick time.Duration, progress func(cgroup.Sample, Status)) (Status, error) {
 	m := New(cfg)
-	t := time.NewTicker(tick)
+	t, poll := time.NewTicker(tick), time.NewTicker(pollEvery)
 	defer t.Stop()
+	defer poll.Stop()
 	for {
 		s, err := g.Read()
 		if err != nil {
@@ -476,10 +482,15 @@ func Run(ctx context.Context, g Group, cfg Config, tick time.Duration, progress 
 			}
 			m.Reclaimed(s)
 		}
-		select {
-		case <-ctx.Done():
-			return m.Stop(), context.Cause(ctx)
-		case <-t.C:
+		for due := false; !due; {
+			select {
+			case <-ctx.Done():
+				return m.Stop(), context.Cause(ctx)
+			case <-poll.C:
+				g.Poll()
+			case <-t.C:
+				due = true
+			}
 		}
 	}
 }

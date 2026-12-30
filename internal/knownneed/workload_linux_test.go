@@ -37,7 +37,7 @@ func TestMain(m *testing.M) {
 			// Docker denies clone3, which could start the process in its cgroup.
 			err = os.WriteFile(filepath.Join(os.Getenv(cgroupEnv), "cgroup.procs"), []byte("0"), 0)
 		}
-		if err == nil && w.Waiting > 0 {
+		if err == nil && w.Pinned {
 			err = pin()
 		}
 		if err == nil {
@@ -49,8 +49,7 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// pin keeps this process on one CPU. The kernel takes the average of what tasks wait over the CPUs on which they do, so a
-// thread that moves between eight and always waits can show as one that waits an eighth of the time.
+// pin keeps this process on one CPU, so that the kernel shows all the time that its threads wait. See TestPoll.
 func pin() error {
 	var all, one unix.CPUSet
 	if err := unix.SchedGetaffinity(0, &all); err != nil {
@@ -263,6 +262,43 @@ func logOthers(t *testing.T) {
 	})
 }
 
+// TestPoll checks that a thread that always waits shows as one, though it moves between CPUs.
+func TestPoll(t *testing.T) {
+	kernelTest(t)
+	tests := []struct {
+		name string
+		poll bool
+		lo   float64 // share of the time
+	}{
+		{name: "never"}, // for comparison: the more CPUs there are, the less shows
+		{name: "often", poll: true, lo: 0.7},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			dir := start(t, []Workload{{Waiting: 1}})
+			slowDisk(t, dir, 120)
+			g, err := cgroup.Open(dir, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			from := read(t, g)
+			for time.Since(from.Time) < 5*time.Second {
+				time.Sleep(20 * time.Millisecond)
+				if tt.poll {
+					g.Poll()
+				}
+			}
+			to := read(t, g)
+			share := (to.IOStall - from.IOStall).Seconds() / to.Time.Sub(from.Time).Seconds()
+			t.Logf("waits %.0f%% of the time", 100*share)
+			if share < tt.lo {
+				t.Errorf("want at least %.0f%%", 100*tt.lo)
+			}
+		})
+	}
+}
+
 func TestMeasuredNeed(t *testing.T) {
 	kernelTest(t)
 	logOthers(t)
@@ -315,10 +351,10 @@ func TestMeasuredNeed(t *testing.T) {
 		// A thread that waits for a slow disk anyway hides that the others wait for what was evicted. A figure may be too high
 		// then, but not too low. If it nearly always waits, nothing can be told, so nothing may be evicted.
 		{name: "random read, a thread waits", reads: 120, budget: meter.DefaultConfig().StallBudget, change: func(w *Workload) {
-			*w = Workload{Heap: 150, Random: 100, RandomPeriod: 3 * config().Horizon, Cold: 60, ColdMapped: true, Waiting: 0.8}
+			*w = Workload{Heap: 150, Random: 100, RandomPeriod: 3 * config().Horizon, Cold: 60, ColdMapped: true, Waiting: 0.8, Pinned: true}
 		}, want: meter.Settled, either: true, lo: 80, hi: 180},
 		{name: "random read, a thread always waits", reads: 120, budget: meter.DefaultConfig().StallBudget, change: func(w *Workload) {
-			*w = Workload{Heap: 150, Random: 100, RandomPeriod: 3 * config().Horizon, Cold: 60, ColdMapped: true, Waiting: 1}
+			*w = Workload{Heap: 150, Random: 100, RandomPeriod: 3 * config().Horizon, Cold: 60, ColdMapped: true, Waiting: 1, Pinned: true}
 		}, want: meter.Unsettled, lo: 170, hi: 180},
 	}
 	for _, tt := range tests {

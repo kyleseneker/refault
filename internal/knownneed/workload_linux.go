@@ -40,6 +40,7 @@ type Workload struct {
 	StreamPeriod    time.Duration // a second when zero
 	ReadBack        bool          // read each piece of the stream once after all, when the next one arrives
 	Waiting         float64       // share of the time that a thread waits for the disk, which it reads past the page cache
+	Pinned          bool          // stay on one CPU
 	Dir             string        // where its files go
 }
 

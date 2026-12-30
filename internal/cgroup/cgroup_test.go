@@ -187,6 +187,38 @@ func TestRead(t *testing.T) {
 	}
 }
 
+func TestPoll(t *testing.T) {
+	tests := []struct {
+		name string
+		gone bool // the file
+	}{
+		{name: "read"},
+		{name: "no pressure accounting", gone: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := fake(t, nil, []string{"io.pressure"})
+			opened := make(chan error, 1)
+			if tt.gone {
+				close(opened)
+			} else {
+				pressure := filepath.Join(dir, "io.pressure")
+				if err := syscall.Mkfifo(pressure, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				go func() {
+					w, err := os.OpenFile(pressure, os.O_WRONLY, 0) // returns once the file is being read
+					opened <- errors.Join(err, w.Close())
+				}()
+			}
+			(&Group{dir: dir}).Poll()
+			if err := <-opened; err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}
+
 func TestReclaim(t *testing.T) {
 	refused := errors.New("refused")
 	tests := []struct {
