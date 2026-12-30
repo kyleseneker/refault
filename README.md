@@ -137,6 +137,11 @@ Measuring makes the container read some of its hot data again: between a quarter
 measurement in these tests. The most was for mapped files and for the case that needs a burst. Prometheus answered as
 fast while measured as unmeasured instances beside it. The 95th percentile of PostgreSQL went from 2.4 to 4.3 ms.
 
+The multi-generational LRU can evict more than refault asks for, from mapped files in use. So refault asks for little at
+a time and stops once it has enough. Asked for 24 MiB of 600 again and again, the kernel took 10% more on average over 18
+runs, 59% in the worst of them, and once 114 MiB instead of 24. When refault still asked for all at once, it was 68% more
+on average and up to 251 MiB.
+
 A round stops evicting once tasks have waited for memory or IO for 5% more of the time than before, whoever causes it.
 It then counts only for the part that it got to test. A wait does not show while another task waits anyway, so if some
 task already waits half of the time, what shows counts double. refault never changes a limit, never kills anything and

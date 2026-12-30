@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -261,6 +262,48 @@ func logOthers(t *testing.T) {
 		t.Logf("reclaimed by others: %d MiB on the machine, and the container was at its limit %d times; in use at most %d MiB",
 			(machine()-m)*uint64(os.Getpagesize())/mib, container()-c, counter(filepath.Join(root, "memory.peak"), "")/mib)
 	})
+}
+
+// TestReclaim checks that evicting a little from mapped data in use, which the kernel finds hard, does not evict a lot.
+// How much more it evicts than it is asked to varies widely, so this looks at several cgroups together.
+func TestReclaim(t *testing.T) {
+	kernelTest(t)
+	const ask, times, groups = 24, 24, 3
+	var evicted atomic.Int64
+	t.Run("groups", func(t *testing.T) { // which returns once all of them are done
+		for i := range groups {
+			t.Run(strconv.Itoa(i), func(t *testing.T) {
+				t.Parallel()
+				dir := start(t, []Workload{{Heap: 50, Hot: 300, Warm: 300, HotMapped: true}})
+				evicted.Add(int64(evict(t, dir, ask, times)))
+			})
+		}
+	})
+	if want := int64(ask * times * groups); evicted.Load() > want*4/3 {
+		t.Errorf("evicted %d MiB when asked for %d", evicted.Load(), want)
+	}
+}
+
+// evict asks for some MiB of a cgroup's cache several times, a second apart, and returns how many it lost to that.
+func evict(t *testing.T, dir string, ask uint64, times int) int {
+	t.Helper()
+	g, err := cgroup.Open(dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evicted, all, longest := make([]int, times), 0, time.Duration(0)
+	for i := range evicted {
+		time.Sleep(time.Second) // in which the data comes back into use
+		before := read(t, g)
+		if err := g.Reclaim(ask * mib); err != nil {
+			t.Fatal(err)
+		}
+		after := read(t, g)
+		evicted[i] = int((after.Evicted - before.Evicted) / mib)
+		all, longest = all+evicted[i], max(longest, after.Time.Sub(before.Time))
+	}
+	t.Logf("evicted %d MiB when asked for %d each time, in up to %s", evicted, ask, longest.Round(time.Millisecond))
+	return all
 }
 
 func TestMeasuredNeed(t *testing.T) {

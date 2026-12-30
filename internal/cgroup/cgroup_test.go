@@ -2,10 +2,12 @@ package cgroup
 
 import (
 	"errors"
+	"fmt"
 	"maps"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -189,35 +191,58 @@ func TestRead(t *testing.T) {
 
 func TestReclaim(t *testing.T) {
 	refused := errors.New("refused")
+	const mib = 1 << 20
 	tests := []struct {
 		name    string
+		bytes   []uint64 // of each call
 		canSwap bool
-		replies []error
-		want    []string // requests in order, for two calls
-		err     error
+		missing []string
+		replies []error  // to the requests in order; none after the last
+		evicts  uint64   // by each request that has no error for a reply
+		want    []string // requests in order
+		err     error    // of the last call
 	}{
-		{name: "kernel that spares the heap", canSwap: true, replies: []error{nil, nil},
-			want: []string{"4096 swappiness=0", "4096 swappiness=0"}},
-		{name: "older kernel without swap", replies: []error{syscall.EINVAL, nil, nil},
-			want: []string{"4096 swappiness=0", "4096", "4096"}},
-		{name: "older kernel with swap", canSwap: true, replies: []error{syscall.EINVAL},
+		{name: "nothing", bytes: []uint64{0}},
+		{name: "kernel that spares the heap", bytes: []uint64{4096, 8192}, canSwap: true,
+			want: []string{"4096 swappiness=0", "8192 swappiness=0"}},
+		{name: "older kernel without swap", bytes: []uint64{4096, 8192}, replies: []error{syscall.EINVAL},
+			want: []string{"4096 swappiness=0", "4096", "8192"}},
+		{name: "older kernel with swap", bytes: []uint64{4096}, canSwap: true, replies: []error{syscall.EINVAL},
 			want: []string{"4096 swappiness=0"}, err: ErrSwap},
-		{name: "refused", replies: []error{refused, refused},
-			want: []string{"4096 swappiness=0", "4096 swappiness=0"}, err: refused},
+		{name: "refused", bytes: []uint64{mib}, replies: []error{refused}, want: []string{"262144 swappiness=0"}, err: refused},
+		{name: "in pieces", bytes: []uint64{mib/2 + 4096}, evicts: mib / 4,
+			want: []string{"262144 swappiness=0", "262144 swappiness=0", "4096 swappiness=0"}},
+		{name: "in larger pieces", bytes: []uint64{512 * mib}, evicts: 256 * mib,
+			want: []string{"2097152 swappiness=0", "2097152 swappiness=0"}},
+		{name: "more evicted than asked for", bytes: []uint64{8 * mib}, evicts: 5 * mib,
+			want: []string{"262144 swappiness=0", "262144 swappiness=0"}},
+		{name: "no more to take", bytes: []uint64{8 * mib}, evicts: mib, replies: []error{nil, syscall.EAGAIN},
+			want: []string{"262144 swappiness=0", "262144 swappiness=0"}},
+		{name: "interrupted", bytes: []uint64{mib / 2}, evicts: mib / 4, replies: []error{syscall.EINTR},
+			want: []string{"262144 swappiness=0", "262144 swappiness=0"}},
+		{name: "no counters", bytes: []uint64{4096}, missing: []string{"memory.stat"}, err: os.ErrNotExist},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var got []string
-			g := &Group{fileOnly: true, canSwap: tt.canSwap, request: func(r string) error {
+			var pages uint64
+			dir := fake(t, nil, tt.missing)
+			g := &Group{dir: dir, fileOnly: true, canSwap: tt.canSwap, request: func(r string) error {
 				got = append(got, r)
-				return tt.replies[len(got)-1]
-			}}
-			for range 2 {
-				if err := g.Reclaim(4096); !errors.Is(err, tt.err) {
-					t.Errorf("error = %v, want %v", err, tt.err)
+				if len(got) <= len(tt.replies) && tt.replies[len(got)-1] != nil {
+					return tt.replies[len(got)-1]
 				}
+				pages += tt.evicts / uint64(os.Getpagesize())
+				return os.WriteFile(filepath.Join(dir, "memory.stat"), fmt.Appendf(nil, "pgsteal %d\n", 10+pages), 0o600)
+			}}
+			var err error
+			for _, n := range tt.bytes {
+				err = g.Reclaim(n)
 			}
-			if strings.Join(got, "|") != strings.Join(tt.want, "|") {
+			if !errors.Is(err, tt.err) {
+				t.Errorf("error = %v, want %v", err, tt.err)
+			}
+			if !slices.Equal(got, tt.want) {
 				t.Errorf("requests = %q, want %q", got, tt.want)
 			}
 		})
@@ -232,7 +257,7 @@ func TestWrite(t *testing.T) {
 		err  string
 	}{
 		{name: "request", want: "4096"},
-		{name: "not writable", dirs: []string{"memory.reclaim"}, err: "open memory.reclaim"},
+		{name: "not writable", dirs: []string{"memory.reclaim"}, err: "is a directory"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -294,26 +319,6 @@ func TestReplaced(t *testing.T) {
 			}
 			if b, _ := os.ReadFile(filepath.Join(dir, "memory.reclaim")); string(b) != tt.received {
 				t.Errorf("reclaimed %q, want %q", b, tt.received)
-			}
-		})
-	}
-}
-
-func TestIgnorePartial(t *testing.T) {
-	tests := []struct {
-		name string
-		err  error
-		want error
-	}{
-		{name: "all reclaimed"},
-		{name: "less reclaimed", err: syscall.EAGAIN},
-		{name: "interrupted", err: syscall.EINTR},
-		{name: "no such argument", err: syscall.EINVAL, want: syscall.EINVAL},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := ignorePartial(tt.err); !errors.Is(got, tt.want) {
-				t.Errorf("error = %v, want %v", got, tt.want)
 			}
 		})
 	}

@@ -22,6 +22,11 @@ var ErrPressure = errors.New("no pressure accounting (some distributions need ps
 // ErrReplaced means that the path now leads to another cgroup than the one that was opened.
 var ErrReplaced = errors.New("the cgroup was removed and a new one is in its place, as after the restart of a service")
 
+const (
+	minPiece   = 256 << 10 // least to ask for at once
+	mostPieces = 256       // most requests to split a reclaim into, so that a large one does not take long
+)
+
 // Sample is the state of a cgroup at one moment. Sizes are bytes. The counters and the stall times only ever grow.
 type Sample struct {
 	Time            time.Time
@@ -146,7 +151,37 @@ func (g *Group) stall(name string) (time.Duration, error) {
 }
 
 // Reclaim asks the kernel to take back up to n bytes of cache, never heap. Getting less than n is not an error.
+//
+// It asks for a piece at a time and stops once n bytes are gone. The multi-generational LRU never ends a pass over a
+// cgroup early. The passes grow, up to all of its cache, while data in use keeps the kernel from what it was asked for,
+// and only a small request is met before that.
 func (g *Group) Reclaim(n uint64) error {
+	piece := max(n/mostPieces, minPiece)
+	var before uint64
+	for asked := uint64(0); asked < n; asked += piece {
+		stat, err := readKeyed(filepath.Join(g.dir, "memory.stat"))
+		if err != nil {
+			return err
+		}
+		evicted := stat["pgsteal"] * uint64(os.Getpagesize())
+		if asked == 0 {
+			before = evicted
+		}
+		if evicted-before >= n {
+			return nil
+		}
+		switch err := g.reclaim(min(piece, n-asked)); {
+		case errors.Is(err, syscall.EAGAIN):
+			return nil // the kernel has tried many times and there is no more to take
+		case err != nil && !errors.Is(err, syscall.EINTR):
+			return fmt.Errorf("memory.reclaim: %w", err)
+		}
+	}
+	return nil
+}
+
+// reclaim makes one request, in the form that this kernel takes.
+func (g *Group) reclaim(n uint64) error {
 	if g.fileOnly {
 		err := g.request(fmt.Sprintf("%d swappiness=0", n))
 		if !errors.Is(err, syscall.EINVAL) {
@@ -164,22 +199,14 @@ func (g *Group) Reclaim(n uint64) error {
 func (g *Group) write(request string) error {
 	fd, err := syscall.Open(filepath.Join(g.dir, "memory.reclaim"), syscall.O_WRONLY|syscall.O_CLOEXEC, 0)
 	if err != nil {
-		return fmt.Errorf("open memory.reclaim: %w", err)
+		return err
 	}
 	defer func() { _ = syscall.Close(fd) }()
 	if err := g.same(); err != nil {
 		return err
 	}
 	_, err = syscall.Write(fd, []byte(request))
-	return ignorePartial(err)
-}
-
-// ignorePartial drops the errors that mean the kernel reclaimed less than it was asked to.
-func ignorePartial(err error) error {
-	if err == nil || errors.Is(err, syscall.EAGAIN) || errors.Is(err, syscall.EINTR) {
-		return nil
-	}
-	return fmt.Errorf("write memory.reclaim: %w", err)
+	return err
 }
 
 // readKeyed parses lines of a name and a number, as in memory.stat and /proc/meminfo.
