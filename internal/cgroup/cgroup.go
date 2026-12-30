@@ -19,6 +19,9 @@ var ErrSwap = errors.New("cgroup can swap and the kernel's memory.reclaim has no
 // ErrPressure means that the kernel does not say how long tasks wait, so nothing would stop a measurement that hurts.
 var ErrPressure = errors.New("no pressure accounting (some distributions need psi=1 on the kernel command line)")
 
+// ErrReplaced means that the path now leads to another cgroup than the one that was opened.
+var ErrReplaced = errors.New("the cgroup was removed and a new one is in its place, as after the restart of a service")
+
 // Sample is the state of a cgroup at one moment. Sizes are bytes. The counters and the stall times only ever grow.
 type Sample struct {
 	Time            time.Time
@@ -49,8 +52,9 @@ func sub(a, b uint64) uint64 { return a - min(a, b) }
 // Group is a cgroup v2 directory.
 type Group struct {
 	dir      string
-	fileOnly bool // the kernel takes swappiness=0
-	blind    bool // go on without pressure accounting
+	opened   os.FileInfo // what dir was when it was opened
+	fileOnly bool        // the kernel takes swappiness=0
+	blind    bool        // go on without pressure accounting
 	canSwap  bool
 	request  func(string) error // writes to memory.reclaim
 }
@@ -58,13 +62,17 @@ type Group struct {
 // Open checks that dir is a cgroup whose memory can be read and reclaimed. It also has to have pressure accounting, unless
 // blind is set. Stall times then read as zero where there is none.
 func Open(dir string, blind bool) (*Group, error) {
+	opened, err := os.Stat(dir)
+	if err != nil {
+		return nil, err
+	}
 	if _, err := os.Stat(filepath.Join(dir, "memory.current")); err != nil {
 		return nil, fmt.Errorf("not a cgroup v2 directory with the memory controller: %w", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "memory.reclaim")); err != nil {
 		return nil, fmt.Errorf("no memory.reclaim (needs Linux 5.19): %w", err)
 	}
-	g := &Group{dir: dir, fileOnly: true, canSwap: canSwap(dir, "/proc/meminfo"), blind: blind}
+	g := &Group{dir: dir, opened: opened, fileOnly: true, canSwap: canSwap(dir, "/proc/meminfo"), blind: blind}
 	if _, err := g.stall("memory.pressure"); err != nil {
 		return nil, err
 	}
@@ -111,8 +119,21 @@ func (g *Group) Read() (Sample, error) {
 	if s.MemStall, err = g.stall("memory.pressure"); err != nil {
 		return s, err
 	}
-	s.IOStall, err = g.stall("io.pressure")
-	return s, err
+	if s.IOStall, err = g.stall("io.pressure"); err != nil {
+		return s, err
+	}
+	return s, g.same()
+}
+
+// same returns ErrReplaced if another cgroup has taken the place of the one that was opened. The kernel uses no inode
+// number of a cgroup twice, so a cgroup that is there now has not been away. That vouches for the files opened before
+// this call, but not for those opened after it.
+func (g *Group) same() error {
+	now, err := os.Stat(g.dir)
+	if err == nil && !os.SameFile(g.opened, now) {
+		return ErrReplaced
+	}
+	return err
 }
 
 // stall returns the total time in which some task of the cgroup waited, by the pressure file of that name.
@@ -146,6 +167,9 @@ func (g *Group) write(request string) error {
 		return fmt.Errorf("open memory.reclaim: %w", err)
 	}
 	defer func() { _ = syscall.Close(fd) }()
+	if err := g.same(); err != nil {
+		return err
+	}
 	_, err = syscall.Write(fd, []byte(request))
 	return ignorePartial(err)
 }
