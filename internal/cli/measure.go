@@ -40,6 +40,9 @@ func measure(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	if err := parse(fs, args, stderr, 1); err != nil {
 		return err
 	}
+	if err := checkMeter(cfg, *tick); err != nil {
+		return err
+	}
 	g, err := cgroup.Open(fs.Arg(0), *blind)
 	if err != nil {
 		return err
