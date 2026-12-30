@@ -249,6 +249,7 @@ func TestMeasuredNeed(t *testing.T) {
 		lo, hi int    // MiB of cache
 		slack  bool   // part of the result may be untested
 		either bool   // may also end unsettled, which leaves the need high and reports no slack
+		alone  bool   // too large to run beside others
 		gap    string // why the meter may get this wrong, for now, as a figure or as a limit
 	}{
 		{name: "read", want: meter.Settled, lo: 95, hi: 120},
@@ -274,10 +275,17 @@ func TestMeasuredNeed(t *testing.T) {
 		{name: "stream read back", change: func(w *Workload) { w.Stream, w.ReadBack = 4, true }, want: meter.Settled, lo: 95, hi: 145, slack: true},
 		{name: "bursts", change: func(w *Workload) { w.Stream, w.StreamPeriod = 30, 3*config().Horizon }, want: meter.Settled, either: true,
 			lo: 120, hi: 170, slack: true},
+		// Ten times the others. The steps are shares of the cache, but the burst is a fixed size and too small for the second.
+		{name: "large", alone: true, change: func(w *Workload) { *w = Workload{Heap: 50, Hot: 500, Warm: 500, Cold: 1000} },
+			want: meter.Settled, lo: 950, hi: 1200},
+		{name: "large, hot read, cold mmap", alone: true, change: func(w *Workload) { *w = Workload{Heap: 50, Hot: 250, Warm: 250, Cold: 750, ColdMapped: true} },
+			want: meter.Settled, lo: 475, hi: 1275, slack: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
+			if !tt.alone {
+				t.Parallel() // which starts after those that run alone
+			}
 			w, cfg := base, config()
 			if tt.change != nil {
 				tt.change(&w)
@@ -332,8 +340,8 @@ func TestMeasuredNeed(t *testing.T) {
 			if got.Slack.Total() > 0 && !tt.slack {
 				wrong = append(wrong, fmt.Sprintf("slack = %d MiB, want none", got.Slack.Total()/mib))
 			}
-			if least := int((got.Cache - got.Slack.Total()) / mib); least > uses+30 && got.Phase == meter.Settled {
-				wrong = append(wrong, fmt.Sprintf("cache need without slack = %d MiB, want at most %d", least, uses+30))
+			if least, most := int((got.Cache-got.Slack.Total())/mib), uses*13/10; least > most && got.Phase == meter.Settled {
+				wrong = append(wrong, fmt.Sprintf("cache need without slack = %d MiB, want at most %d", least, most))
 			}
 			if tt.burst == 0 {
 				refill(t, g, max(w.RandomPeriod, cfg.Horizon))
