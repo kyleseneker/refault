@@ -64,7 +64,7 @@ const (
 	Evict       Phase = "evict"
 	Watch       Phase = "watch"
 	Settled     Phase = "settled"
-	Unsettled   Phase = "unsettled"   // use kept changing: the need is the most cache held in recent rounds
+	Unsettled   Phase = "unsettled"   // use kept changing, or stalls cut in: the need is the most cache held in recent rounds
 	Constrained Phase = "constrained" // already short of memory before any eviction: the need is above the current use
 )
 
@@ -256,9 +256,13 @@ func (m *Meter) judge(s cgroup.Sample) {
 	viaMapping := min(reread, max(float64(s.MajorFaults-m.round.MajorFaults)*readahead, float64(m.regrown)))
 	// Judged by what the cache lost and not by the eviction counter, new data that passes through does not count.
 	share := 1.0 // when next to nothing can be evicted, all that is left is in use
-	if lost := shrunk + returned; lost > float64(m.asked)/10 {
+	lost := shrunk + returned
+	kept := lost <= float64(m.asked)/10
+	if !kept {
 		share = min(1, returned/lost)
 	}
+	// Unless stalls ended the round before it could show that. They may come from other jobs on the same disk.
+	untested := m.overspent && (evicted < minEvict || kept && returned < m.cfg.Returned*evicted)
 	if m.digging && !m.overspent {
 		m.ahead = math.Inf(-1)
 		cold := max(0, float64(m.round.Mapped)-float64(s.Mapped))
@@ -268,9 +272,11 @@ func (m *Meter) judge(s cgroup.Sample) {
 			m.dug = share >= m.cfg.Returned
 		}
 	}
-	if share >= m.cfg.Returned {
+	switch {
+	case untested:
+	case share >= m.cfg.Returned:
 		m.bounced(viaMapping >= returned/2)
-	} else {
+	default:
 		m.progressed(share)
 	}
 	if m.overspent {

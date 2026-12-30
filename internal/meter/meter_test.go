@@ -35,6 +35,7 @@ type sim struct {
 	most     int           // most chunks evicted per request; zero for no limit
 	perFault time.Duration // IO stall per chunk read back
 	noFaults bool          // the kernel reads mapped chunks back before a process has to wait for them
+	busy     time.Duration // how long other jobs keep the disk busy, from the first eviction on
 	inflow   int           // new chunks per second, used once
 	slab     uint64        // reclaimable kernel caches, which nothing evicts here
 	count    cgroup.Sample // the counters
@@ -85,6 +86,9 @@ func (k *sim) evict(n int) {
 
 func (k *sim) advance(d time.Duration) {
 	k.now = k.now.Add(d)
+	if since := k.now.Sub(time.Unix(1000, 0)); since > time.Minute && since < time.Minute+k.busy {
+		k.count.IOStall += d / 5
+	}
 	for range int(float64(k.inflow) * d.Seconds()) {
 		k.chunks = append(k.chunks, &chunk{resident: true, used: k.now, loaded: k.now})
 	}
@@ -162,6 +166,12 @@ func TestStep(t *testing.T) {
 		{name: "reading back is slow", sizes: map[time.Duration]int{s: 200},
 			setup: func(k *sim, _ *Config) { k.perFault = 200 * time.Millisecond },
 			want:  Settled, lo: 200, hi: 200, returned: 100},
+		{name: "other jobs keep the disk busy for a while", sizes: map[time.Duration]int{s: 100, 0: 200},
+			setup: func(k *sim, _ *Config) { k.busy = 10 * time.Minute },
+			want:  Settled, lo: 100, hi: 120, returned: 100},
+		{name: "other jobs keep the disk busy to the end", sizes: map[time.Duration]int{s: 100, 0: 200},
+			setup: func(k *sim, _ *Config) { k.busy = time.Hour },
+			want:  Unsettled, lo: 250, hi: 300},
 		{name: "cold data behind hot data", sizes: map[time.Duration]int{s: 100, 0: 200}, setup: mapped(idle),
 			want: Settled, lo: 100, hi: 120, returned: 600},
 		{name: "cold data behind more hot data than the burst", sizes: map[time.Duration]int{s: 100, 0: 200},
