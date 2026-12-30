@@ -334,7 +334,7 @@ func TestMeasuredNeed(t *testing.T) {
 				wrong = append(wrong, fmt.Sprintf("cache need without slack = %d MiB, want at most %d", least, uses+30))
 			}
 			if tt.burst == 0 {
-				refill(t, g, w.RandomPeriod)
+				refill(t, g, max(w.RandomPeriod, cfg.Horizon))
 				least := need
 				if tt.slack {
 					least = after.Fixed() + uint64(uses)*mib
