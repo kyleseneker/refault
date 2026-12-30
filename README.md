@@ -171,6 +171,12 @@ never asks for heap to be swapped out.
   `unsettled`, with a figure that is too high.
 - A container whose tasks wait for the disk most of the time even before it is measured often ends `unsettled`, with a
   figure that is too high. Above 90% of the time it always does.
+- The figure can also be far too low then, if that waiting stops during the measurement. On a disk limited to 120 reads
+  per second, a container that uses 100 MiB of files came out at 10 to 61 of cache in five of six runs, all `settled`.
+  This was measured with a horizon of 2.5 seconds.
+- The kernel understates how long tasks wait, more so the more CPUs a machine has. It averages the waiting over the CPUs
+  on which a task waited. A thread that was blocked on the disk 97% of the time showed as 24% when it could use 7 CPUs,
+  and as 97% when it could use one. So the 5% above can be several times as much for a container with few threads.
 - Page cache is charged to the first container that reads a file. A shared file counts for that one only.
 - On a node with swap, a kernel before 6.11 cannot be told to spare the heap, and refault refuses to measure.
 
