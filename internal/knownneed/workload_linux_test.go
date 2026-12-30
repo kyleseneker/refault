@@ -447,6 +447,45 @@ func TestMeasuredNeed(t *testing.T) {
 	}
 }
 
+// TestSwap checks that measuring puts nothing in swap, on a machine where the kernel would if it were left to choose.
+func TestSwap(t *testing.T) {
+	kernelTest(t)
+	var machine unix.Sysinfo_t
+	if err := unix.Sysinfo(&machine); err != nil {
+		t.Fatal(err)
+	}
+	if machine.Freeswap == 0 {
+		t.Skip("this machine has no swap")
+	}
+	w := Workload{Heap: 50, ColdHeap: 150, Shared: 50, Hot: 50, Warm: 50, Cold: 200}
+	dir := start(t, []Workload{w})
+	if err := os.WriteFile(filepath.Join(dir, "memory.swap.max"), []byte("max"), 0); err != nil {
+		t.Fatal(err)
+	}
+	swapped := func() uint64 { return counter(filepath.Join(dir, "memory.swap.current"), "") / mib }
+	g, err := cgroup.Open(dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := meter.Run(t.Context(), g, config(), tick, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("%s after %d rounds, evicted %d MiB; cache need = %d MiB, %d in swap", got.Phase, got.Rounds, got.Evicted/mib, got.Cache/mib, swapped())
+	if got.Phase != meter.Settled || got.Cache < 95*mib || got.Cache > 120*mib {
+		t.Error("want settled, with a cache need of 95 to 120 MiB")
+	}
+	if n := swapped(); n > 0 {
+		t.Errorf("%d MiB went to swap", n)
+	}
+	// The same request without a word on swap. Getting less than that is not an error here.
+	err = os.WriteFile(filepath.Join(dir, "memory.reclaim"), []byte(strconv.Itoa(200*mib)), 0)
+	t.Logf("%d MiB in swap after a request that allows it (%v)", swapped(), err)
+	if swapped() == 0 {
+		t.Error("the kernel does not swap here, so this shows nothing")
+	}
+}
+
 // slowDisk limits how many reads per second the disk with the files of the test does for a cgroup.
 func slowDisk(t *testing.T, dir string, reads int) {
 	t.Helper()

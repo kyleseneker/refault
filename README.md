@@ -49,8 +49,9 @@ Early. It has been tested with synthetic workloads on Linux 6.15 (arm64) with th
 [kind](https://kind.sigs.k8s.io) cluster (Kubernetes 1.37, containerd), where the manifest below ran as it is. Pods that
 read, map or hold data settled within 2 MiB of their need, also with two processes or with shared memory in use. One
 that streams new data came out far too high, and one that writes it in bursts sometimes too low. Both are fixed since,
-but tested only outside a cluster. One kind of pod still comes out wrong, see [Limits](#limits). It has not run with
-swap, on nodes that enforce SELinux or AppArmor on containers, or in production.
+but tested only outside a cluster. One kind of pod still comes out wrong, see [Limits](#limits). On a machine with swap
+(7.0), measuring a container with 150 MiB of unused heap put nothing in swap. It has not run on nodes that enforce
+SELinux or AppArmor on containers, or in production.
 
 ## Measure one cgroup
 
