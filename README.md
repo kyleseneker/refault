@@ -104,7 +104,8 @@ All metrics are per `namespace`, `pod` and `container`, and `/metrics` describes
 ## How it works
 
 1. Watch the container for one horizon. If it is already re-reading evicted data, it is short of memory: report that
-   and leave it alone.
+   and leave it alone. If some task waits for memory or the disk more than 90% of the time, refault could not tell when
+   it makes others wait too: report `unsettled`, with all of the cache as needed, and leave it alone as well.
 2. Evict a share of its page cache through `memory.reclaim`, wait one horizon, and compare what came back with what
    the cache lost.
 3. If little came back, the evicted data was cold. Evict more. If most came back, evict less.
@@ -136,8 +137,9 @@ measurement in these tests. The most was for mapped files and for the case that 
 fast while measured as unmeasured instances beside it. The 95th percentile of PostgreSQL went from 2.4 to 4.3 ms.
 
 A round stops evicting once tasks have waited for memory or IO for 5% more of the time than before, whoever causes it.
-It then counts only for the part that it got to test. refault never changes a limit, never kills anything and never asks
-for heap to be swapped out.
+It then counts only for the part that it got to test. A wait does not show while another task waits anyway, so if some
+task already waits half of the time, what shows counts double. refault never changes a limit, never kills anything and
+never asks for heap to be swapped out.
 
 ## Limits
 
@@ -167,11 +169,8 @@ for heap to be swapped out.
   came out at 435 with 1 MiB/s of new data and at 587 with 4.
 - When other jobs start to keep the disk so busy that the container always waits, a measurement takes longer or ends
   `unsettled`, with a figure that is too high.
-- When a container waits for the disk most of the time even before it is measured, the figure can be far too low. If one
-  of its tasks always waits, refault does not see that evicting makes the others wait too, and takes data that is slow
-  to come back for cold. On a disk limited to 250 reads per second, a container that uses 100 MiB of files came out at
-  49 to 95 of cache in five runs, all `settled`. Without that limit it came out at 97 and 98. This was measured with a
-  horizon of 2.5 seconds.
+- A container whose tasks wait for the disk most of the time even before it is measured often ends `unsettled`, with a
+  figure that is too high. Above 90% of the time it always does.
 - Page cache is charged to the first container that reads a file. A shared file counts for that one only.
 - On a node with swap, a kernel before 6.11 cannot be told to spare the heap, and refault refuses to measure.
 

@@ -1,6 +1,7 @@
 package meter
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -37,9 +38,11 @@ type sim struct {
 	slow     int                   // of how many chunks read back one stalls for 100 ms; zero for none
 	noFaults bool                  // the kernel reads mapped chunks back before a process has to wait for them
 	busy     time.Duration         // how long other jobs keep the disk busy, from the first eviction on
+	busyFor  float64               // the share of that time in which a task waits for them; all of it when zero
 	inflow   int                   // new chunks per second, used once
 	bursts   map[time.Duration]int // new chunks that come at once, by the time since the start
 	slab     uint64                // reclaimable kernel caches, which nothing evicts here
+	waiting  float64               // share of the time that another task waits for the disk anyway
 	count    cgroup.Sample         // the counters
 }
 
@@ -89,11 +92,15 @@ func (k *sim) evict(n int) {
 func (k *sim) advance(d time.Duration) {
 	k.now = k.now.Add(d)
 	if since := k.now.Sub(time.Unix(1000, 0)); since > time.Minute && since < time.Minute+k.busy {
-		k.count.IOStall += d
+		k.count.IOStall += time.Duration(cmp.Or(k.busyFor, 1) * float64(d))
 	}
 	for range int(float64(k.inflow)*d.Seconds()) + k.bursts[k.now.Sub(time.Unix(1000, 0))] {
 		k.chunks = append(k.chunks, &chunk{resident: true, used: k.now, loaded: k.now})
 	}
+	before := k.count.IOStall
+	defer func() { // a wait shows only while the other task does not wait
+		k.count.IOStall = before + time.Duration(k.waiting*float64(d)+(1-k.waiting)*float64(k.count.IOStall-before))
+	}()
 	for _, c := range k.chunks {
 		if c.period == 0 || k.now.Sub(c.used) < c.period {
 			continue
@@ -216,6 +223,18 @@ func TestStep(t *testing.T) {
 		{name: "other jobs keep the disk busy to the end", sizes: map[time.Duration]int{s: 100, 0: 200},
 			setup: func(k *sim, _ *Config) { k.busy = time.Hour },
 			want:  Unsettled, lo: 250, hi: 300},
+		{name: "stalls cut every round short, and what it took does not come back", sizes: map[time.Duration]int{s: 100, 0: 200},
+			setup: func(k *sim, _ *Config) { k.busy, k.busyFor = time.Hour, 0.3 },
+			want:  Unsettled, lo: 300, hi: 300},
+		{name: "another task waits for the disk most of the time", sizes: map[time.Duration]int{s: 100, 0: 200},
+			setup: func(k *sim, _ *Config) { k.waiting = 0.85 },
+			want:  Settled, lo: 100, hi: 120, returned: 100},
+		{name: "another task always waits for the disk", sizes: map[time.Duration]int{s: 100, 0: 200},
+			setup: func(k *sim, _ *Config) { k.waiting = 0.95 },
+			want:  Unsettled, lo: 300, hi: 300},
+		{name: "another task always waits for the disk, and stalls do not matter", sizes: map[time.Duration]int{s: 100, 0: 200},
+			setup: func(k *sim, c *Config) { k.waiting, c.StallBudget = 0.95, 1 },
+			want:  Settled, lo: 100, hi: 120, returned: 100},
 		{name: "new data in a database", sizes: map[time.Duration]int{s: 20, 180 * s: 300, 0: 60},
 			setup: func(k *sim, _ *Config) { spread(k); k.inflow = 2 },
 			want:  Settled, lo: 320, hi: 740, slack: Slack{New: 411}, returned: 350},
@@ -282,6 +301,48 @@ func TestStep(t *testing.T) {
 			}
 			if got.Returned > tt.returned*mib {
 				t.Errorf("cost %d MiB of re-reading, want at most %d", got.Returned/mib, tt.returned)
+			}
+		})
+	}
+}
+
+func TestOverBudget(t *testing.T) {
+	tests := []struct {
+		name   string
+		before float64       // share of the time that tasks waited before the first eviction
+		during float64       // and since the round began
+		after  time.Duration // since the round began
+		budget float64       // the default when zero
+		want   bool
+	}{
+		{name: "no wait", after: 15 * s},
+		{name: "within the budget", during: 0.04, after: 15 * s},
+		{name: "over the budget", during: 0.06, after: 15 * s, want: true},
+		{name: "one slow read at the start", during: 0.2, after: 3 * s},
+		{name: "no more than before", before: 0.5, during: 0.5, after: 15 * s},
+		{name: "less than before", before: 0.5, during: 0.2, after: 15 * s},
+		{name: "within the budget, half of it hidden", before: 0.5, during: 0.52, after: 15 * s},
+		{name: "over the budget, half of it hidden", before: 0.5, during: 0.53, after: 15 * s, want: true},
+		{name: "over the budget, most of it hidden", before: 0.9, during: 0.91, after: 15 * s, want: true},
+		// The time and the waits are not read at the same moment, so that waits can seem to take longer than the time.
+		{name: "all the time, and stalls do not matter", before: 1, during: 1, after: 15 * s, budget: 1},
+		{name: "seemingly more before, and stalls do not matter", before: 1.01, during: 0.9, after: 15 * s, budget: 1},
+		{name: "seemingly more since, and stalls do not matter", before: 0.99, during: 1.01, after: 15 * s, budget: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.StallBudget = cmp.Or(tt.budget, cfg.StallBudget)
+			m := New(cfg)
+			waited := func(from cgroup.Sample, share float64) cgroup.Sample {
+				return cgroup.Sample{Time: from.Time.Add(tt.after), IOStall: from.IOStall + time.Duration(share*float64(tt.after))}
+			}
+			start := cgroup.Sample{Time: time.Unix(1000, 0)}
+			m.round = waited(start, tt.before)
+			m.stall = stallShare(start, m.round)
+			now := waited(m.round, tt.during)
+			if got := m.overBudget(now); got != tt.want {
+				t.Errorf("over budget: %t, want %t", got, tt.want)
 			}
 		})
 	}
