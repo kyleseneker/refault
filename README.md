@@ -171,8 +171,9 @@ classic LRU took what it was asked for.
 - What a container loads while refault first watches it counts as a burst too. The need is then too high by up to that
   much, reported as slack. The agent avoids most of this, see above, but `refault measure` does not.
 - A burst of less than 4 MiB or a tenth of the cache gets no room and is not reported.
-- A short horizon leaves the limit on stalls little time to act. With `-horizon 10s`, a container that uses 600 MiB of
-  files on a disk that reads 20 MiB/s waited 26 and 29% of the time in two measurements, not 5%.
+- A short horizon slows a container down more if its disk is slow. With `-horizon 10s`, one that uses 600 MiB of files
+  on a disk that reads 20 MiB/s waited 4 to 5% of the time with the classic LRU, which is the limit, but 27 to 28% with
+  the multi-generational one, which evicts more than refault asks for.
 - With the multi-generational LRU, the default `-burst` is small for a container with much hot data. One that reads 500
   MiB of hot files and maps 750 of cold ones came out at 1,306, with 750 of it as slack, where 554 is right. With
   `-burst 1073741824` (1 GiB) it came out at 556 without slack in two runs of two, and read back 1,500 MiB instead of
