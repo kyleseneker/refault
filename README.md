@@ -23,20 +23,21 @@ need the same 100 MiB of page cache on top of their heap (Linux 6.15, sizes in M
 With refault's figure plus 10% as its memory limit, each of the first nine read next to nothing back. At 20%
 below their true need, each re-read more than 5 MiB/s. True need is heap, hot data and about 4 MiB for the process
 itself. Slack is what refault could not test: the need may be lower by up to that. It varies from run to run.
-`make test-kernel` repeats the measurement on your kernel in about a minute.
+`make test-kernel` repeats the measurement on your kernel in about a minute. On x86 with Linux 7.0 the needs were
+within 2 MiB of these, except 238 to 246 for the random reads, 168 to 176 for the stream and 163 to 171 for the log.
 
 Real applications, each under a steady load, with the smallest memory limit that did not slow it down:
 
 | Application | In use | Working set | refault, each run | Smallest limit |
 |---|---|---|---|---|
-| PostgreSQL 18, 1.5 GB of data, keys from all over it | 1,828 | 194 | 1,975 to 2,014 | 1,700 |
+| PostgreSQL 18, 1.5 GB of data, keys from all over it | 1,828 | 194 | 1,975 to 2,126 | 1,700 |
 | Prometheus 3.5, dashboards over 24 of 48 hours of data | 500 | 500 | 266 to 277 | 274 |
 | Redis 8, 500,000 keys | 338 | 338 | 336 to 337 | 354 |
 
 refault's figure plus 15% worked as a limit for all three. The working set plus 15% did not for PostgreSQL, whose 95th
 percentile latency rose from 4 ms to between 71 and 285, and gave Prometheus twice what it needed. For Redis, which is
-nearly all heap, the two are the same. PostgreSQL's figure includes some of its write-ahead log. Two later runs reported
-that as slack: 364 of 1,933 and 438 of 2,065.
+nearly all heap, the two are the same. PostgreSQL's figure includes some of its write-ahead log. refault now reports
+413 to 480 of it as slack.
 
 ## Status
 
@@ -74,7 +75,7 @@ SELinux or AppArmor on host paths may need an exception.
 |---|---|
 | `refault_container_need_bytes` | What the container needs: its fixed memory now and its measured cache |
 | `refault_container_need_slack_bytes` | Part of the need that could not be tested. The true need may be lower by up to this |
-| `refault_container_result` | `settled`, `unsettled` (use kept changing, the need is a high estimate) or `constrained` (needs more than it has: raise its limit and measure again) |
+| `refault_container_result` | `settled`, `unsettled` (use kept changing or stalls kept getting in the way, the need is a high estimate) or `constrained` (needs more than it has: raise its limit and measure again) |
 | `refault_container_returned_bytes_total` | What measuring cost the container: data it had to read again |
 
 Heap changes between measurements, so size from the highest value over time:
@@ -111,7 +112,8 @@ reported as slack too.
 Measuring makes the container read some of its hot data again: between a quarter and 2.7 times its needed cache per
 measurement in these tests. The most was for mapped files and for the case that needs a burst. Prometheus answered as
 fast while measured as unmeasured instances beside it. A round stops evicting when stall time for memory or IO rises by
-more than 5%. refault never changes a limit, never kills anything and never asks for heap to be swapped out.
+more than 5%, whoever causes it. A round that ends so before it has shown anything does not count. refault never changes
+a limit, never kills anything and never asks for heap to be swapped out.
 
 ## Limits
 
@@ -120,6 +122,8 @@ more than 5%. refault never changes a limit, never kills anything and never asks
 - New data that is written and never read, such as a write-ahead log, counts as needed until its turn for eviction
   comes. The kernel's counters do not tell it from data in use, so refault reports it as slack and does not subtract it.
   Log from before the measurement is not in the slack.
+- On a disk that other jobs keep busy, stalls end the rounds early and the figure can be far too high, even if it says
+  `settled`. Prometheus came out at 478 to 481 MiB, not 266 to 277, while three PostgreSQL instances used its disk.
 - Page cache is charged to the first container that reads a file. A shared file counts for that one only.
 - On a node with swap, a kernel before 6.11 cannot be told to spare the heap, and refault refuses to measure.
 
