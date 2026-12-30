@@ -116,9 +116,10 @@ The need is that cache plus everything the kernel cannot take back without swap:
 structures. Unused heap counts as needed, because a limit that ignores it gets the container killed.
 
 Newer kernels can evict hot files used through `read()` before cold mapped ones. Small steps may never reach the cold
-data then, so refault evicts everything in front of it at once, if that is within `-burst` (128 MiB), to see whether the
-mapped files are used. Files used every few minutes are not back yet after such a burst, so for all that is not mapped
-the figure from the rounds before stands. If the burst would be too large, the untested part is reported as slack.
+data then. To see whether the mapped files are used, refault evicts everything in front of them, if that is within
+`-burst` (128 MiB), and up to a quarter of the cache more. Files used every few minutes are not back yet after such a
+burst, so for all that is not mapped the figure from the rounds before stands. If the burst would be too large, the
+untested part is reported as slack.
 
 New data, such as a log, refills the cache as refault evicts. A round therefore evicts as much as came in lately on top
 of its share. If that was not enough and the cache did not shrink, the round says nothing: refault does not count it and
@@ -142,6 +143,11 @@ It then counts only for the part that it got to test. A wait does not show while
 task already waits half of the time, what shows counts double. refault never changes a limit, never kills anything and
 never asks for heap to be swapped out.
 
+That limit works between evictions, so it cannot stop one that is too large. A burst comes all at once. And for mapped
+files in use, the multi-generational LRU takes far more than it is asked for: asked for 24 MiB of 600 again and again,
+Linux 7.0 took 29 to 99% more on the whole, and up to 207 MiB at once. Asking for less at a time did not help. The
+classic LRU took what it was asked for.
+
 ## Limits
 
 - The need covers data used within the horizon. A job that runs once an hour needs more than its measurement says. With
@@ -158,6 +164,11 @@ never asks for heap to be swapped out.
   157 in one. The last counts a burst that the kernel had not evicted yet along with the next one. Six of the twelve
   ended `unsettled`. Bursts that are further apart than a measurement takes, some ten minutes with the default horizon,
   can be missing from the need.
+- What a container loads while refault first watches it counts as a burst too. The need is then too high by up to that
+  much, reported as slack.
+- A burst of less than 4 MiB or a tenth of the cache gets no room and is not reported.
+- A short horizon leaves the limit on stalls little time to act. With `-horizon 10s`, a container that uses 600 MiB of
+  files on a disk that reads 20 MiB/s waited 26 and 29% of the time in two measurements, not 5%.
 - With the multi-generational LRU, the default `-burst` is small for a container with much hot data. One that reads 500
   MiB of hot files and maps 750 of cold ones came out at 1,306, with 750 of it as slack, where 554 is right. With
   `-burst 1073741824` (1 GiB) it came out at 556 without slack in two runs of two, and read back 1,500 MiB instead of
