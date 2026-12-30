@@ -34,6 +34,7 @@ type sim struct {
 	limit    int           // most chunks resident at once; zero for no limit
 	most     int           // most chunks evicted per request; zero for no limit
 	perFault time.Duration // IO stall per chunk read back
+	noFaults bool          // the kernel reads mapped chunks back before a process has to wait for them
 	inflow   int           // new chunks per second, used once
 	slab     uint64        // reclaimable kernel caches, which nothing evicts here
 	count    cgroup.Sample // the counters
@@ -96,7 +97,7 @@ func (k *sim) advance(d time.Duration) {
 			c.resident, c.loaded = true, k.now
 			k.count.Refaulted += mib
 			k.count.IOStall += k.perFault
-			if c.mapped {
+			if c.mapped && !k.noFaults {
 				k.count.MajorFaults += mib / readahead
 			}
 		}
@@ -174,6 +175,9 @@ func TestStep(t *testing.T) {
 			want:  Settled, lo: 300, hi: 300, slack: 200, returned: 200},
 		{name: "everything mapped", sizes: map[time.Duration]int{s: 100, 0: 200}, setup: mapped(func(*chunk) bool { return true }),
 			want: Settled, lo: 100, hi: 120, returned: 100},
+		{name: "everything mapped, on fast storage", sizes: map[time.Duration]int{s: 100, 0: 200},
+			setup: func(k *sim, c *Config) { mapped(func(*chunk) bool { return true })(k, c); k.noFaults = true },
+			want:  Settled, lo: 100, hi: 120, returned: 100},
 		{name: "cold data behind data used every few minutes", sizes: map[time.Duration]int{180 * s: 100, 0: 60},
 			setup: func(k *sim, c *Config) {
 				mapped(idle)(k, c)
@@ -199,6 +203,7 @@ func TestStep(t *testing.T) {
 				}
 				asked += m.Step(k.sample())
 				k.evict(int(asked / mib))
+				m.Reclaimed(k.sample())
 				k.advance(s)
 			}
 			got := m.Status()
@@ -243,11 +248,15 @@ func TestNeed(t *testing.T) {
 type group struct {
 	*sim
 	readErr, reclaimErr error
+	goneErr             error // from reading it once something was evicted
 }
 
 func (g group) Read() (cgroup.Sample, error) {
 	if d := time.Since(g.now); d > 0 {
 		g.advance(d)
+	}
+	if g.count.Evicted > 0 && g.goneErr != nil {
+		return cgroup.Sample{}, g.goneErr
 	}
 	return g.sample(), g.readErr
 }
@@ -270,6 +279,7 @@ func TestRun(t *testing.T) {
 		{name: "to the end", want: Settled},
 		{name: "without progress", noProgress: true, want: Settled},
 		{name: "cgroup is gone", group: group{readErr: errRead}, want: Baseline, err: errRead},
+		{name: "cgroup goes away", group: group{goneErr: errRead}, want: Evict, err: errRead},
 		{name: "reclaim is refused", group: group{reclaimErr: errReclaim}, want: Evict, err: errReclaim},
 		{name: "stopped", stop: true, want: Baseline, err: errStop},
 	}

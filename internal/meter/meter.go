@@ -90,7 +90,8 @@ func (s Status) Need(now cgroup.Sample) uint64 {
 	return now.Fixed() + s.Cache // which may be more than there is now: what was evicted to measure may not be back yet
 }
 
-// Meter is one measurement. It does no IO: Step takes a sample and says how much to reclaim.
+// Meter is one measurement. It does no IO: Step takes a sample and says how much to reclaim, and Reclaimed takes another
+// right after that.
 type Meter struct {
 	cfg    Config
 	status Status
@@ -104,6 +105,7 @@ type Meter struct {
 	asked     uint64   // bytes asked for this round
 	digging   bool     // this round is a burst
 	overspent bool     // this round went over the stall budget
+	regrown   uint64   // bytes that were mapped again this round
 	bounces   int      // bounces in a row
 	mapped    bool     // mapped data was among what returned since the last round that was not a bounce
 	dug       bool     // a burst has found nothing cold
@@ -132,6 +134,7 @@ func (m *Meter) Step(s cgroup.Sample) uint64 {
 	if m.last.Time.IsZero() {
 		m.mark, m.last = s, s
 	}
+	m.regrown += s.Mapped - min(m.last.Mapped, s.Mapped)
 	defer func() { m.last = s }()
 
 	switch waited := s.Time.Sub(m.mark.Time) >= m.cfg.Horizon; {
@@ -144,6 +147,9 @@ func (m *Meter) Step(s cgroup.Sample) uint64 {
 	}
 	return 0
 }
+
+// Reclaimed notes what a reclaim has left. By the next step, data in constant use is back as if it had never been gone.
+func (m *Meter) Reclaimed(s cgroup.Sample) { m.last.Mapped = s.Mapped }
 
 // baseline ends the wait that shows how the cgroup behaves undisturbed.
 func (m *Meter) baseline(s cgroup.Sample) {
@@ -168,7 +174,7 @@ func (m *Meter) begin(s cgroup.Sample) {
 	m.status.Phase = Evict
 	m.status.Rounds++
 	m.round, m.mark = s, s
-	m.asked, m.overspent, m.digging = 0, false, false
+	m.asked, m.regrown, m.overspent, m.digging = 0, 0, false, false
 	// A cgroup that streams new data through its cache refills it during the round. Evict that much on top.
 	cache := float64(s.Cache())
 	refill := min(m.inflow*(m.cfg.Horizon+m.cfg.Horizon/evictPart).Seconds(), m.cfg.MaxStep*cache)
@@ -246,7 +252,8 @@ func (m *Meter) judge(s cgroup.Sample) {
 	m.status.Returned += uint64(returned)
 	m.held = append(m.held, s.Cache())
 
-	viaMapping := float64(s.MajorFaults-m.round.MajorFaults) * readahead
+	// On fast storage the kernel reads ahead of the process, which then hardly ever has to wait for a fault.
+	viaMapping := min(reread, max(float64(s.MajorFaults-m.round.MajorFaults)*readahead, float64(m.regrown)))
 	// Judged by what the cache lost and not by the eviction counter, new data that passes through does not count.
 	share := 1.0 // when next to nothing can be evicted, all that is left is in use
 	if lost := shrunk + returned; lost > float64(m.asked)/10 {
@@ -346,6 +353,10 @@ func Run(ctx context.Context, g Group, cfg Config, tick time.Duration, progress 
 			if err := g.Reclaim(n); err != nil {
 				return m.Status(), err
 			}
+			if s, err = g.Read(); err != nil {
+				return m.Status(), err
+			}
+			m.Reclaimed(s)
 		}
 		select {
 		case <-ctx.Done():
