@@ -117,11 +117,14 @@ type Meter struct {
 	queued    uint64   // the part of front that was new data still waiting for its turn
 	held      []uint64 // cache at the end of each round
 
-	ahead  float64 // bytes to evict until all that was in the cache at the start has been offered; below zero once past it
-	added  float64 // bytes of new data since the start, which queue behind that
-	inflow float64 // bytes per second of cache that is new, not read back
-	reread float64 // bytes per second read back before the first eviction
-	stall  float64 // share of time stalled before the first eviction
+	ahead  float64         // bytes to evict until all that was in the cache at the start has been offered; below zero once past it
+	added  float64         // bytes of new data since the start, which queue behind that
+	inflow float64         // bytes per second of cache that is new, not read back
+	recent []cgroup.Sample // the samples of the last horizon, and the one before them
+	most   float64         // most bytes of new data that any one horizon has brought
+	quiet  []float64       // cache at the end of each round, less the new data that came after its eviction
+	reread float64         // bytes per second read back before the first eviction
+	stall  float64         // share of time stalled before the first eviction
 }
 
 // New starts a measurement.
@@ -138,6 +141,7 @@ func (m *Meter) Step(s cgroup.Sample) uint64 {
 		m.mark, m.last = s, s
 	}
 	m.regrown += s.Mapped - min(m.last.Mapped, s.Mapped)
+	m.arrive(s)
 	defer func() { m.last = s }()
 
 	switch waited := s.Time.Sub(m.mark.Time) >= m.cfg.Horizon; {
@@ -153,6 +157,15 @@ func (m *Meter) Step(s cgroup.Sample) uint64 {
 
 // Reclaimed notes what a reclaim has left. By the next step, data in constant use is back as if it had never been gone.
 func (m *Meter) Reclaimed(s cgroup.Sample) { m.last.Mapped = s.Mapped }
+
+// arrive notes how much new data the last horizon has brought, if that is more than any horizon before it.
+func (m *Meter) arrive(s cgroup.Sample) {
+	m.recent = append(m.recent, s)
+	for len(m.recent) > 1 && s.Time.Sub(m.recent[1].Time) >= m.cfg.Horizon {
+		m.recent = m.recent[1:]
+	}
+	m.most = max(m.most, arrived(m.recent[0], s))
+}
 
 // baseline ends the wait that shows how the cgroup behaves undisturbed.
 func (m *Meter) baseline(s cgroup.Sample) {
@@ -262,6 +275,7 @@ func (m *Meter) judge(s cgroup.Sample) {
 	m.status.Evicted += uint64(evicted)
 	m.status.Returned += uint64(returned)
 	m.held = append(m.held, s.Cache())
+	m.quiet = append(m.quiet, float64(m.counted(s))-arrived(m.mark, s))
 
 	// On fast storage the kernel reads ahead of the process, which then hardly ever has to wait for a fault.
 	viaMapping := min(reread, max(float64(s.MajorFaults-m.round.MajorFaults)*readahead, float64(m.regrown)))
@@ -340,11 +354,27 @@ func (m *Meter) next(s cgroup.Sample) {
 
 func (m *Meter) finish(p Phase, s cgroup.Sample) {
 	m.status.Phase, m.status.Finished = p, s.Time
-	m.status.Cache = s.Cache() - front(s) + max(front(s), m.front)
+	room := m.room(s)
+	m.status.Cache = m.counted(s) + room
 	if p == Settled {
-		waiting := max(m.waiting(s), worthTesting(arrived(m.mark, s), s)) // nothing was evicted since the mark
+		waiting := max(m.waiting(s), worthTesting(arrived(m.mark, s), s), room) // nothing was evicted since the mark
 		m.status.Slack = min(m.hidden(s)+waiting+m.queued, m.status.Cache)
 	}
+}
+
+// counted is the cache that counts as needed: what is there, and no less of what is not mapped than there was before
+// the first burst.
+func (m *Meter) counted(s cgroup.Sample) uint64 { return s.Cache() - front(s) + max(front(s), m.front) }
+
+// room is what new data needs on top of the cache as it is. A burst that came between two rounds is gone by the end,
+// and the next one has to fit. So the need is no less than what the last rounds held without their new data, and the
+// most new data that any one horizon brought. Room is untested, like all new data, and counts as slack.
+func (m *Meter) room(s cgroup.Sample) uint64 {
+	if len(m.quiet) == 0 || m.most < max(minCache, hiddenShare*float64(s.Cache())) {
+		return 0 // no round has ended, or what a limit has on top of the need is enough
+	}
+	base := slices.Min(m.quiet[max(0, len(m.quiet)-m.cfg.Confirm):])
+	return uint64(max(0, base+m.most-float64(m.counted(s))))
 }
 
 // arrived is the new data, in bytes, that came into the cache from a to b, not counting what was read back.

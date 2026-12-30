@@ -31,15 +31,16 @@ type sim struct {
 	heap     uint64
 	chunks   []*chunk
 	victim   func(a, b *chunk) int
-	limit    int           // most chunks resident at once; zero for no limit
-	most     int           // most chunks evicted per request; zero for no limit
-	perFault time.Duration // IO stall per chunk read back
-	slow     int           // of how many chunks read back one stalls for 100 ms; zero for none
-	noFaults bool          // the kernel reads mapped chunks back before a process has to wait for them
-	busy     time.Duration // how long other jobs keep the disk busy, from the first eviction on
-	inflow   int           // new chunks per second, used once
-	slab     uint64        // reclaimable kernel caches, which nothing evicts here
-	count    cgroup.Sample // the counters
+	limit    int                   // most chunks resident at once; zero for no limit
+	most     int                   // most chunks evicted per request; zero for no limit
+	perFault time.Duration         // IO stall per chunk read back
+	slow     int                   // of how many chunks read back one stalls for 100 ms; zero for none
+	noFaults bool                  // the kernel reads mapped chunks back before a process has to wait for them
+	busy     time.Duration         // how long other jobs keep the disk busy, from the first eviction on
+	inflow   int                   // new chunks per second, used once
+	bursts   map[time.Duration]int // new chunks that come at once, by the time since the start
+	slab     uint64                // reclaimable kernel caches, which nothing evicts here
+	count    cgroup.Sample         // the counters
 }
 
 func oldest(a, b *chunk) int { return a.used.Compare(b.used) }
@@ -90,7 +91,7 @@ func (k *sim) advance(d time.Duration) {
 	if since := k.now.Sub(time.Unix(1000, 0)); since > time.Minute && since < time.Minute+k.busy {
 		k.count.IOStall += d
 	}
-	for range int(float64(k.inflow) * d.Seconds()) {
+	for range int(float64(k.inflow)*d.Seconds()) + k.bursts[k.now.Sub(time.Unix(1000, 0))] {
 		k.chunks = append(k.chunks, &chunk{resident: true, used: k.now, loaded: k.now})
 	}
 	for _, c := range k.chunks {
@@ -178,6 +179,17 @@ func TestStep(t *testing.T) {
 		{name: "new data that fills the limit within a horizon", sizes: map[time.Duration]int{s: 10, 0: 590},
 			setup: func(k *sim, _ *Config) { k.inflow, k.limit = 16, 600 },
 			want:  Settled, lo: 600, hi: 600, slack: 600},
+		{name: "a burst of new data between two rounds", sizes: map[time.Duration]int{s: 100},
+			setup: func(k *sim, _ *Config) { k.bursts = map[time.Duration]int{90 * s: 30} },
+			want:  Settled, lo: 130, hi: 130, slack: 30, returned: 100},
+		{name: "bursts of new data three horizons apart", sizes: map[time.Duration]int{s: 100, 0: 200},
+			setup: func(k *sim, _ *Config) {
+				k.bursts = map[time.Duration]int{}
+				for at := 90 * s; at < 2*time.Hour; at += 180 * s {
+					k.bursts[at] = 30
+				}
+			},
+			want: Unsettled, lo: 130, hi: 130, returned: 300},
 		{name: "a log behind the data", sizes: map[time.Duration]int{30 * s: 2000},
 			setup: func(k *sim, _ *Config) { k.victim, k.inflow = firstIn, 2 },
 			want:  Settled, lo: 2500, hi: 2600, slack: 570, returned: 1000},
