@@ -122,8 +122,8 @@ func start(t *testing.T, ws []Workload) string {
 func known(ws []Workload) (cache, fixed int) {
 	for _, w := range ws {
 		cache += w.Hot + w.Warm + w.Random
-		if w.ReadBack {
-			cache += w.Stream // the piece that waits to be read
+		if w.ReadBack || w.StreamPeriod > config().Horizon {
+			cache += w.Stream // the piece that waits to be read, or room for a burst
 		}
 		fixed += w.Heap + w.ColdHeap + w.Shared + w.InMemory
 	}
@@ -247,7 +247,7 @@ func TestMeasuredNeed(t *testing.T) {
 		want   meter.Phase
 		lo, hi int    // MiB of cache
 		slack  bool   // part of the result may be untested
-		rough  bool   // may also end unsettled, and far too high: only its use as a limit is checked
+		either bool   // may also end unsettled, which leaves the need high and reports no slack
 		gap    string // why the meter may get this wrong, for now, as a figure or as a limit
 	}{
 		{name: "read", want: meter.Settled, lo: 95, hi: 120},
@@ -270,8 +270,8 @@ func TestMeasuredNeed(t *testing.T) {
 		{name: "file in memory, cold mmap", change: func(w *Workload) { w.ColdMapped, w.InMemory = true, 200 }, want: meter.Settled, lo: 95, hi: 120,
 			gap: "the kernel does not say how much shared memory is mapped, so mapped files may go unseen and untested"},
 		{name: "stream read back", change: func(w *Workload) { w.Stream, w.ReadBack = 4, true }, want: meter.Settled, lo: 95, hi: 145, slack: true},
-		{name: "bursts", change: func(w *Workload) { w.Stream, w.StreamPeriod = 30, 3*config().Horizon }, want: meter.Settled, rough: true,
-			gap: "a burst that falls between two rounds is not in the need, and the next one does not fit under it"},
+		{name: "bursts", change: func(w *Workload) { w.Stream, w.StreamPeriod = 30, 3*config().Horizon }, want: meter.Settled, either: true,
+			lo: 120, hi: 170, slack: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -306,7 +306,7 @@ func TestMeasuredNeed(t *testing.T) {
 			t.Logf("in use %d, working set %d -> need %d, slack %d MiB (cache %d, known %d); %s, %d rounds, %s; evicted %d, returned %d",
 				before.Current/mib, before.WorkingSet()/mib, need/mib, got.Slack/mib, got.Cache/mib, uses,
 				got.Phase, got.Rounds, time.Since(began).Round(time.Second), got.Evicted/mib, got.Returned/mib)
-			if got.Phase != tt.want && (!tt.rough || got.Phase != meter.Unsettled) {
+			if got.Phase != tt.want && (!tt.either || got.Phase != meter.Unsettled) {
 				t.Fatalf("phase = %s, want %s", got.Phase, tt.want)
 			}
 			if tt.want == meter.Constrained {
@@ -319,21 +319,19 @@ func TestMeasuredNeed(t *testing.T) {
 				t.Errorf("fixed = %d MiB, less than the %d that cannot be taken", fixed, heap)
 			}
 			var wrong []string
-			if !tt.rough {
-				if cache := int(got.Cache / mib); cache < tt.lo || cache > tt.hi {
-					wrong = append(wrong, fmt.Sprintf("cache need = %d MiB, want %d to %d", cache, tt.lo, tt.hi))
-				}
-				if got.Slack > 0 && !tt.slack {
-					wrong = append(wrong, fmt.Sprintf("slack = %d MiB, want none", got.Slack/mib))
-				}
-				if least := int((got.Cache - got.Slack) / mib); least > uses+30 {
-					wrong = append(wrong, fmt.Sprintf("cache need without slack = %d MiB, want at most %d", least, uses+30))
-				}
+			if cache := int(got.Cache / mib); cache < tt.lo || cache > tt.hi {
+				wrong = append(wrong, fmt.Sprintf("cache need = %d MiB, want %d to %d", cache, tt.lo, tt.hi))
+			}
+			if got.Slack > 0 && !tt.slack {
+				wrong = append(wrong, fmt.Sprintf("slack = %d MiB, want none", got.Slack/mib))
+			}
+			if least := int((got.Cache - got.Slack) / mib); least > uses+30 && got.Phase == meter.Settled {
+				wrong = append(wrong, fmt.Sprintf("cache need without slack = %d MiB, want at most %d", least, uses+30))
 			}
 			if tt.burst == 0 {
 				time.Sleep(3 * w.RandomPeriod) // for what the measurement evicted to come back
 				least := need
-				if tt.slack || tt.rough {
+				if tt.slack {
 					least = after.Fixed() + uint64(uses)*mib
 				}
 				wrong = append(wrong, checkLimits(t, g, dir, need, least, max(cfg.Horizon, w.StreamPeriod))...)
