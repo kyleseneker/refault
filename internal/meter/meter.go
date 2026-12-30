@@ -27,7 +27,7 @@ type Config struct {
 	// MaxRounds ends a measurement that does not settle.
 	MaxRounds int
 	// StallBudget is the extra share of time that tasks may wait for memory or IO before a round stops evicting. It is a
-	// share of the time that a round evicts, so that one slow read does not use it up.
+	// share of the time that a round evicts, so that one slow read does not use it up. With 1, stalls do not matter.
 	StallBudget float64
 	// Burst is the most hot cache, in bytes, that a round may evict at once to reach what the kernel evicts last.
 	Burst uint64
@@ -48,6 +48,9 @@ const (
 	evictPart = 4
 	// constrainedShare is the share of its cache that a cgroup re-reads per horizon, undisturbed, when it is short of memory.
 	constrainedShare = 0.10
+	// maxStall is the share of time that tasks may wait before the first eviction. Above it, too little time is left in
+	// which a wait that an eviction causes would show, and data that is slow to come back would pass for cold.
+	maxStall = 0.9
 	// hiddenShare is the share of the cache that may go untested without casting doubt on the result.
 	hiddenShare = 0.10
 	// readahead is how much file data the kernel usually reads for one major fault.
@@ -65,7 +68,7 @@ const (
 	Evict       Phase = "evict"
 	Watch       Phase = "watch"
 	Settled     Phase = "settled"
-	Unsettled   Phase = "unsettled"   // use kept changing, or stalls cut in: the need is the most cache held in recent rounds
+	Unsettled   Phase = "unsettled"   // use kept changing, or stalls got in the way: the need is a high estimate
 	Constrained Phase = "constrained" // already short of memory before any eviction: the need is above the current use
 )
 
@@ -127,6 +130,7 @@ type Meter struct {
 	front     uint64   // cache that is not mapped, as judged before the first burst
 	queued    uint64   // the part of front that was new data still waiting for its turn
 	held      []uint64 // cache at the end of each round
+	uncut     uint64   // cache before the first round that stalls cut short
 
 	ahead  float64         // bytes to evict until all that was in the cache at the start has been offered; below zero once past it
 	added  float64         // bytes of new data since the start, which queue behind that
@@ -211,6 +215,8 @@ func (m *Meter) baseline(s cgroup.Sample) {
 		m.finish(Constrained, s)
 	case s.Cache() < minCache:
 		m.finish(Settled, s)
+	case m.stall > maxStall && m.cfg.StallBudget < 1:
+		m.finish(Unsettled, s)
 	default:
 		m.begin(s)
 	}
@@ -287,7 +293,8 @@ func (m *Meter) evict(s cgroup.Sample) uint64 {
 // overBudget reports whether tasks have waited longer in this round than it may make them wait.
 func (m *Meter) overBudget(s cgroup.Sample) bool {
 	elapsed := s.Time.Sub(m.round.Time)
-	extra := (stallShare(m.round, s) - m.stall) * elapsed.Seconds()
+	// A wait does not show while another task waits anyway, so what the round adds is more than what shows.
+	extra := (stallShare(m.round, s) - m.stall) / (1 - m.stall) * elapsed.Seconds()
 	return extra > m.cfg.StallBudget*max(elapsed, m.cfg.Horizon/evictPart).Seconds()
 }
 
@@ -340,6 +347,7 @@ func (m *Meter) judge(s cgroup.Sample) {
 	}
 	if m.overspent {
 		m.step = m.cfg.MinStep
+		m.uncut = max(m.uncut, m.round.Cache())
 	}
 	m.next(s)
 }
@@ -373,7 +381,8 @@ func (m *Meter) next(s cgroup.Sample) {
 		m.finish(Settled, s)
 	case last:
 		m.finish(Unsettled, s)
-		m.status.Cache = max(m.status.Cache, slices.Max(m.held[max(0, len(m.held)-recentRounds):]))
+		// What the rounds that stalls cut short have taken may be in use and only slow to come back.
+		m.status.Cache = max(m.status.Cache, m.uncut, slices.Max(m.held[max(0, len(m.held)-recentRounds):]))
 	default:
 		m.begin(s)
 	}
@@ -414,7 +423,7 @@ func arrived(a, b cgroup.Sample) float64 {
 
 // stallShare is the share of the time from a to b that tasks spent waiting for memory or IO, whichever was more.
 func stallShare(a, b cgroup.Sample) float64 {
-	return float64(max(b.MemStall-a.MemStall, b.IOStall-a.IOStall)) / float64(b.Time.Sub(a.Time))
+	return min(1, float64(max(b.MemStall-a.MemStall, b.IOStall-a.IOStall))/float64(b.Time.Sub(a.Time)))
 }
 
 // Group is the cgroup under measurement.

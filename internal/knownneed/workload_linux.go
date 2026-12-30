@@ -39,6 +39,7 @@ type Workload struct {
 	Stream          int           // new file data that arrives at once every StreamPeriod and is not used again
 	StreamPeriod    time.Duration // a second when zero
 	ReadBack        bool          // read each piece of the stream once after all, when the next one arrives
+	Waiting         int           // threads that do nothing but read from the disk, past the page cache
 	Dir             string        // where its files go
 }
 
@@ -66,6 +67,9 @@ func (w Workload) Run(ctx context.Context, ready func()) error {
 	}
 	hot.all()
 	random.all()
+	if err := w.wait(ctx); err != nil {
+		return err
+	}
 	ready()
 
 	loops := []*loop{
@@ -90,6 +94,28 @@ func (w Workload) Run(ctx context.Context, ready func()) error {
 			return err
 		}
 		time.Sleep(slice - time.Since(start))
+	}
+	return nil
+}
+
+// wait starts the threads that wait for the disk.
+func (w Workload) wait(ctx context.Context) error {
+	if w.Waiting == 0 {
+		return nil
+	}
+	const size = 16 // MiB
+	f, err := w.create("waiting", size)
+	if err != nil {
+		return err
+	}
+	_, _ = unix.FcntlInt(f.Fd(), unix.F_SETFL, unix.O_DIRECT)
+	for range w.Waiting {
+		block := make([]byte, 64<<10)[:page] // an allocation of this size starts on a page, as such reads need
+		go func() {
+			for ctx.Err() == nil {
+				_, _ = f.ReadAt(block, int64(mrand.IntN(size*mib/page))*page)
+			}
+		}()
 	}
 	return nil
 }

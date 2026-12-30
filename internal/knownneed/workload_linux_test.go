@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/kyleseneker/refault/internal/cgroup"
 	"github.com/kyleseneker/refault/internal/meter"
 )
@@ -162,12 +164,14 @@ func TestRun(t *testing.T) {
 		{name: "bursts read back", w: Workload{Stream: 1, StreamPeriod: time.Minute, ReadBack: true}, files: []string{"stream0"}},
 		{name: "shared memory", w: Workload{Shared: 1}},
 		{name: "file in memory", w: Workload{InMemory: 1}},
+		{name: "waiting", w: Workload{Waiting: 2}, files: []string{"waiting"}},
 		{name: "random", w: Workload{Random: 1, RandomPeriod: slice}, files: []string{"random"}},
 		{name: "nowhere for hot data", w: Workload{Hot: 1}, noDir: true, err: true},
 		{name: "no space", w: Workload{Hot: 1}, full: true, files: []string{"hot"}, err: true},
 		{name: "nowhere for cold data", w: Workload{Cold: 1}, noDir: true, err: true},
 		{name: "nowhere for random data", w: Workload{Random: 1}, noDir: true, err: true},
 		{name: "nowhere to stream to", w: Workload{Stream: 1}, noDir: true, err: true},
+		{name: "nothing to wait for", w: Workload{Waiting: 1}, noDir: true, err: true},
 		{name: "too much heap", w: Workload{Heap: tooMuch}, err: true},
 		{name: "too much cold heap", w: Workload{ColdHeap: tooMuch}, err: true},
 		{name: "too much shared memory", w: Workload{Shared: tooMuch}, err: true},
@@ -250,6 +254,7 @@ func TestMeasuredNeed(t *testing.T) {
 		slack  bool   // part of the result may be untested
 		either bool   // may also end unsettled, which leaves the need high and reports no slack
 		alone  bool   // too large to run beside others
+		reads  int    // most reads per second that the disk does for it; as many as it can when zero
 		gap    string // why the meter may get this wrong, for now, as a figure or as a limit
 	}{
 		{name: "read", want: meter.Settled, lo: 95, hi: 120},
@@ -280,6 +285,14 @@ func TestMeasuredNeed(t *testing.T) {
 			want: meter.Settled, lo: 950, hi: 1200},
 		{name: "large, hot read, cold mmap", alone: true, change: func(w *Workload) { *w = Workload{Heap: 50, Hot: 250, Warm: 250, Cold: 750, ColdMapped: true} },
 			want: meter.Settled, lo: 475, hi: 1275, slack: true},
+		// Threads that wait for a slow disk anyway hide that the others wait for what was evicted. A figure may be too high then,
+		// but not too low. With many of them nothing can be told, so nothing may be evicted.
+		{name: "random read, some wait", reads: 250, budget: meter.DefaultConfig().StallBudget, change: func(w *Workload) {
+			*w = Workload{Heap: 150, Random: 100, RandomPeriod: 3 * config().Horizon, Cold: 60, ColdMapped: true, Waiting: 4}
+		}, want: meter.Settled, either: true, lo: 80, hi: 180},
+		{name: "random read, many wait", reads: 250, budget: meter.DefaultConfig().StallBudget, change: func(w *Workload) {
+			*w = Workload{Heap: 150, Random: 100, RandomPeriod: 3 * config().Horizon, Cold: 60, ColdMapped: true, Waiting: 32}
+		}, want: meter.Unsettled, lo: 170, hi: 180},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -304,6 +317,9 @@ func TestMeasuredNeed(t *testing.T) {
 			dir := start(t, ws)
 			if tt.limit > 0 {
 				setLimit(t, dir, uint64(tt.limit)*mib)
+			}
+			if tt.reads > 0 {
+				slowDisk(t, dir, tt.reads)
 			}
 			g, err := cgroup.Open(dir, false)
 			if err != nil {
@@ -343,7 +359,7 @@ func TestMeasuredNeed(t *testing.T) {
 			if least, most := int((got.Cache-got.Slack.Total())/mib), uses*13/10; least > most && got.Phase == meter.Settled {
 				wrong = append(wrong, fmt.Sprintf("cache need without slack = %d MiB, want at most %d", least, most))
 			}
-			if tt.burst == 0 {
+			if tt.burst == 0 && tt.reads == 0 { // on a slow disk that others wait for, a limit that is too low does not show
 				refill(t, g, max(w.RandomPeriod, cfg.Horizon))
 				least := need
 				if tt.slack {
@@ -358,6 +374,27 @@ func TestMeasuredNeed(t *testing.T) {
 				t.Error(w)
 			}
 		})
+	}
+}
+
+// slowDisk limits how many reads per second the disk with the files of the test does for a cgroup.
+func slowDisk(t *testing.T, dir string, reads int) {
+	t.Helper()
+	var st syscall.Stat_t
+	if err := syscall.Stat(t.TempDir(), &st); err != nil {
+		t.Fatal(err)
+	}
+	disk := fmt.Sprintf("/sys/dev/block/%d:%d/", unix.Major(st.Dev), unix.Minor(st.Dev))
+	if _, err := os.Stat(disk + "partition"); err == nil {
+		disk += "../" // a limit is for a whole disk
+	}
+	number, err := os.ReadFile(disk + "dev")
+	if err != nil {
+		t.Skip("the files of the test are not on a disk of their own:", err)
+	}
+	limit := fmt.Sprintf("%s riops=%d", strings.TrimSpace(string(number)), reads)
+	if err := os.WriteFile(filepath.Join(dir, "io.max"), []byte(limit), 0); err != nil {
+		t.Fatal(err)
 	}
 }
 
