@@ -44,8 +44,9 @@ disk, PostgreSQL was slower at 1,650.
 
 Early. It has been tested with synthetic workloads on Linux 6.15 (arm64) and 7.0 (x86), both with the multi-generational
 LRU, with the three applications above on 6.15, and on a one-node [kind](https://kind.sigs.k8s.io) cluster (Kubernetes
-1.37, containerd), where the manifest below ran as it is and every pod settled within 2 MiB of its need or, when
-streaming, 11. It has not run with swap, on nodes that enforce SELinux or AppArmor on containers, or in production.
+1.37, containerd), where the manifest below ran as it is. Pods that read, map or hold data settled within 2 MiB of their
+need. One that streams new data did not, see [Limits](#limits). It has not run with swap, on nodes that enforce SELinux
+or AppArmor on containers, or in production.
 
 ## Measure one cgroup
 
@@ -125,6 +126,10 @@ for heap to be swapped out.
 - New data that is written and never read, such as a write-ahead log, counts as needed until its turn for eviction
   comes. The kernel's counters do not tell it from data in use, so refault reports it as slack and does not subtract it.
   Log from before the measurement is not in the slack.
+- A container that takes in new data faster than refault evicts it gets a figure that is far too high, although it says
+  `settled`. With the default horizon that takes about a quarter of its cache per minute. A pod that streams 4 MiB/s
+  came out at 861 MiB, 804 of it slack, and needs 154. The table above has 164 because the test uses a horizon of 2.5
+  seconds.
 - When other jobs keep the disk so busy that the container always waits, a measurement takes longer or ends `unsettled`,
   with a figure that is too high.
 - Page cache is charged to the first container that reads a file. A shared file counts for that one only.
