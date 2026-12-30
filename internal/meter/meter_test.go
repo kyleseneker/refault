@@ -41,6 +41,7 @@ type sim struct {
 	most     int                   // most chunks evicted per request; zero for no limit
 	perFault time.Duration         // IO stall per chunk read back
 	slow     int                   // of how many chunks read back one stalls for 100 ms; zero for none
+	rate     int                   // most chunks read back per second; zero for no limit
 	noFaults bool                  // the kernel reads mapped chunks back before a process has to wait for them
 	busy     time.Duration         // how long other jobs keep the disk busy, from the first eviction on
 	busyFor  float64               // the share of that time in which a task waits for them; all of it when zero
@@ -115,9 +116,17 @@ func (k *sim) advance(d time.Duration) {
 	defer func() { // a wait shows only while the other task does not wait
 		k.count.IOStall = before + time.Duration(k.waiting*float64(d)+(1-k.waiting)*float64(k.count.IOStall-before))
 	}()
+	reads := int(float64(k.rate) * d.Seconds())
 	for _, c := range k.chunks {
 		if c.period == 0 || k.now.Sub(c.used) < c.period {
 			continue
+		}
+		if !c.resident && k.rate > 0 {
+			if reads == 0 { // it has to wait for its turn
+				k.count.IOStall = before + d
+				continue
+			}
+			reads--
 		}
 		c.used = k.now
 		if !c.resident {
@@ -312,6 +321,13 @@ func TestStep(t *testing.T) {
 		{name: "hot data behind hot data", sizes: map[time.Duration]int{s: 100, 2 * s: 100},
 			setup: mapped(func(c *chunk) bool { return c.period == 2*s }),
 			want:  Settled, lo: 200, hi: 200, returned: 250},
+		{name: "hot data that a slow disk brings back late", sizes: map[time.Duration]int{s: 35, 2 * s: 120},
+			setup: func(k *sim, c *Config) {
+				mapped(func(c *chunk) bool { return c.period != s })(k, c)
+				slices.SortStableFunc(k.chunks, func(a, b *chunk) int { return cmp.Compare(a.period, b.period) }) // read in this order
+				k.rate = 1
+			},
+			want: Settled, lo: 155, hi: 155, returned: 200},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
