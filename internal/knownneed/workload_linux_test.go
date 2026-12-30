@@ -274,6 +274,7 @@ func TestMeasuredNeed(t *testing.T) {
 		burst  uint64    // MiB; the default when zero
 		budget float64   // share of the time that a round may stall; that of config when zero
 		limit  int       // MiB; none when zero
+		later  bool      // the limit begins in the second round
 		want   meter.Phase
 		lo, hi int    // MiB of cache
 		slack  bool   // part of the result may be untested
@@ -297,6 +298,7 @@ func TestMeasuredNeed(t *testing.T) {
 		{name: "hot mmap, cold read", change: func(w *Workload) { w.HotMapped = true }, want: meter.Settled, lo: 95, hi: 120},
 		{name: "cold heap", change: func(w *Workload) { w.ColdHeap = 150 }, want: meter.Settled, lo: 95, hi: 120},
 		{name: "constrained", change: func(w *Workload) { w.Cold = 0 }, limit: 110, want: meter.Constrained},
+		{name: "constrained later", limit: 135, later: true, want: meter.Constrained},
 		{name: "two processes", change: func(w *Workload) { *w = Workload{Heap: 25, Hot: 25, Warm: 25, Cold: 100} },
 			beside: &Workload{Heap: 25, Hot: 25, Warm: 25, Cold: 100, HotMapped: true, ColdMapped: true}, want: meter.Settled, lo: 95, hi: 120},
 		{name: "shared memory", change: func(w *Workload) { w.Shared = 100 }, want: meter.Settled, lo: 95, hi: 120},
@@ -340,7 +342,7 @@ func TestMeasuredNeed(t *testing.T) {
 				cfg.StallBudget = tt.budget
 			}
 			dir := start(t, ws)
-			if tt.limit > 0 {
+			if tt.limit > 0 && !tt.later {
 				setLimit(t, dir, uint64(tt.limit)*mib)
 			}
 			if tt.reads > 0 {
@@ -351,7 +353,11 @@ func TestMeasuredNeed(t *testing.T) {
 				t.Fatal(err)
 			}
 			before, began := read(t, g), time.Now()
-			got, err := meter.Run(t.Context(), g, cfg, tick, nil)
+			got, err := meter.Run(t.Context(), g, cfg, tick, func(_ cgroup.Sample, s meter.Status) {
+				if tt.later && s.Rounds == 2 {
+					setLimit(t, dir, uint64(tt.limit)*mib)
+				}
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -369,7 +375,7 @@ func TestMeasuredNeed(t *testing.T) {
 				t.Fatal("measured nothing")
 			}
 			if tt.want == meter.Constrained {
-				if got.Evicted != 0 {
+				if got.Evicted != 0 && !tt.later {
 					t.Errorf("evicted %d MiB from a cgroup that is short of memory", got.Evicted/mib)
 				}
 				return

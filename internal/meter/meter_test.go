@@ -33,6 +33,10 @@ type sim struct {
 	chunks   []*chunk
 	victim   func(a, b *chunk) int
 	limit    int                   // most chunks resident at once; zero for no limit
+	limitAt  time.Duration         // when that begins, after the start
+	over     int                   // chunks evicted on top of what is asked for, if anything is
+	lag      bool                  // evictions show a step late
+	shown    uint64                // the evictions that show then
 	most     int                   // most chunks evicted per request; zero for no limit
 	perFault time.Duration         // IO stall per chunk read back
 	slow     int                   // of how many chunks read back one stalls for 100 ms; zero for none
@@ -90,7 +94,7 @@ func (k *sim) evict(n int) {
 }
 
 func (k *sim) advance(d time.Duration) {
-	k.now = k.now.Add(d)
+	k.now, k.shown = k.now.Add(d), k.count.Evicted
 	if since := k.now.Sub(time.Unix(1000, 0)); since > time.Minute && since < time.Minute+k.busy {
 		k.count.IOStall += time.Duration(cmp.Or(k.busyFor, 1) * float64(d))
 	}
@@ -118,7 +122,7 @@ func (k *sim) advance(d time.Duration) {
 			}
 		}
 	}
-	if k.limit > 0 {
+	if k.limit > 0 && k.now.Sub(time.Unix(1000, 0)) >= k.limitAt {
 		k.evict(len(k.resident()) - min(k.limit, len(k.resident())))
 	}
 }
@@ -126,6 +130,9 @@ func (k *sim) advance(d time.Duration) {
 func (k *sim) sample() cgroup.Sample {
 	now := k.count
 	now.Time, now.SlabReclaimable = k.now, k.slab
+	if k.lag {
+		now.Evicted = k.shown
+	}
 	for _, c := range k.resident() {
 		now.File += mib
 		if c.mapped {
@@ -205,6 +212,21 @@ func TestStep(t *testing.T) {
 		{name: "already short of memory", sizes: map[time.Duration]int{5 * s: 300},
 			setup: func(k *sim, _ *Config) { k.limit = 200 },
 			want:  Constrained, lo: 200, hi: 200},
+		{name: "short of memory since the first round", sizes: map[time.Duration]int{s: 100, 0: 200},
+			setup: func(k *sim, _ *Config) { k.limit, k.limitAt = 60, 70*s },
+			want:  Constrained, lo: 60, hi: 60, returned: 10000},
+		{name: "short of memory since a later round", sizes: map[time.Duration]int{s: 100, 0: 200},
+			setup: func(k *sim, _ *Config) { k.limit, k.limitAt = 80, 400*s },
+			want:  Constrained, lo: 80, hi: 80, returned: 10000},
+		{name: "a limit since the first round that is enough", sizes: map[time.Duration]int{s: 100, 0: 200},
+			setup: func(k *sim, _ *Config) { k.limit, k.limitAt = 105, 70*s },
+			want:  Settled, lo: 100, hi: 105, returned: 100},
+		{name: "a kernel that evicts more than asked", sizes: map[time.Duration]int{s: 100, 0: 200},
+			setup: func(k *sim, _ *Config) { k.over = 10 },
+			want:  Settled, lo: 100, hi: 110, returned: 500},
+		{name: "a kernel whose counters lag", sizes: map[time.Duration]int{s: 100, 0: 200},
+			setup: func(k *sim, _ *Config) { k.lag = true },
+			want:  Settled, lo: 100, hi: 120, returned: 100},
 		{name: "kernel caches that do not shrink", sizes: map[time.Duration]int{0: 0},
 			setup: func(k *sim, _ *Config) { k.slab = 100 * mib },
 			want:  Settled, lo: 100, hi: 100},
@@ -282,7 +304,9 @@ func TestStep(t *testing.T) {
 					t.Fatalf("no result after two hours: %+v", m.Status())
 				}
 				asked += m.Step(k.sample())
-				k.evict(int(asked / mib))
+				if n := int(asked / mib); n > 0 {
+					k.evict(n + k.over)
+				}
 				m.Reclaimed(k.sample())
 				k.advance(s)
 			}
