@@ -135,12 +135,12 @@ for heap to be swapped out.
   at 494 and 753, and ran with limits 10% above that. With a limit of 170 the kernel killed both. Bursts more than a
   horizon apart may also end `unsettled`, as the second one did.
 - A burst that falls between two rounds can be missing from the need altogether, and from the slack. A container that
-  uses 100 MiB of files and writes 30 at once every three horizons came out at 126 to 148 of cache in seven runs and at
-  100 in two. With 10% on top of that, one of the two re-read 5 MiB/s.
+  uses 100 MiB of files and writes 30 at once every three horizons came out at 126 to 148 of cache in eight runs and at
+  100 in three. With 10% on top of that, one of the three re-read 5 MiB/s.
 - Files in memory, as in a memory-backed volume, can hide cold mapped files. The kernel does not say how much of a
   container's shared memory is mapped, and refault takes all of it to be. With a 200 MiB file in memory, a container
-  that maps 200 MiB of cold files came out 200 too high in six of seven runs with the multi-generational LRU, with no
-  slack to show for it, and right in two of two with the classic one.
+  that maps 200 MiB of cold files came out 200 too high in six of eight runs with the multi-generational LRU, with no
+  slack to show for it, and right in three of three with the classic one.
 - New data hides data that is used only every few minutes. With 400 MiB in use, most of it every three minutes, the need
   came out at 435 with 1 MiB/s of new data and at 579 with 4.
 - When other jobs keep the disk so busy that the container always waits, a measurement takes longer or ends `unsettled`,
