@@ -158,14 +158,24 @@ func TestTrack(t *testing.T) {
 		name     string
 		groups   map[string]*group
 		pressure func(since time.Duration) float64
+		age      time.Duration // of the containers at the start; unknown when zero
 		after    time.Duration
 		finished []string // containers with a result by then
+		times    int      // how often they were measured by then, or any number when zero
 		log      string
 	}{
 		{name: "measures one after the other", groups: map[string]*group{"a": {cache: 100 * mib}, "b": {cache: 100 * mib}},
 			after: 8 * time.Minute, finished: []string{"a"}, log: "result=settled"},
 		{name: "measures all in the end", groups: map[string]*group{"a": {cache: 100 * mib}, "b": {cache: 100 * mib}},
 			after: 30 * time.Minute, finished: []string{"a", "b"}},
+		{name: "measures an old container once", groups: map[string]*group{"a": {cache: 100 * mib}}, age: 24 * time.Hour,
+			after: time.Hour, finished: []string{"a"}, times: 1},
+		{name: "measures one of unknown age once", groups: map[string]*group{"a": {cache: 100 * mib}},
+			after: time.Hour, finished: []string{"a"}, times: 1},
+		{name: "measures a new container again as it ages", groups: map[string]*group{"a": {cache: 100 * mib}}, age: time.Second,
+			after: time.Hour, finished: []string{"a"}, times: 3},
+		{name: "measures it no more often for a clock that is behind", groups: map[string]*group{"a": {cache: 100 * mib}}, age: -24 * time.Hour,
+			after: 5 * time.Minute, finished: []string{"a"}, times: 1},
 		{name: "waits for a calm node", groups: map[string]*group{"a": {}},
 			pressure: func(time.Duration) float64 { return 0.5 }, after: 30 * time.Minute},
 		{name: "stops when the node gets busy and tries again", groups: map[string]*group{"a": {cache: 100 * mib}},
@@ -195,7 +205,11 @@ func TestTrack(t *testing.T) {
 				}
 				ctx, stop := context.WithCancel(t.Context())
 				for _, id := range slices.Sorted(maps.Keys(tt.groups)) {
-					a.Sync(ctx, append(tracked(a), target(id)))
+					added := target(id)
+					if tt.age != 0 {
+						added.Started = began.Add(-tt.age)
+					}
+					a.Sync(ctx, append(tracked(a), added))
 					synctest.Wait() // so that the first in line is the first by name
 				}
 				time.Sleep(tt.after)
@@ -219,6 +233,9 @@ func TestTrack(t *testing.T) {
 				a.Wait()
 				if !strings.Contains(log.String(), tt.log) {
 					t.Errorf("log = %s, want %q", log, tt.log)
+				}
+				if times := strings.Count(log.String(), "msg=measured"); tt.times > 0 && times != tt.times {
+					t.Errorf("measured %d times, want %d", times, tt.times)
 				}
 			})
 		})

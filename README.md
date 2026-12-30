@@ -77,8 +77,9 @@ $ kubectl label pod my-pod refault/measure=true
 ```
 
 The agent measures labelled pods every hour, at most four containers per node at once, and stops while the node itself
-is short of memory. It runs as root without capabilities, and writes only to `memory.reclaim`. A node that enforces
-SELinux or AppArmor on host paths may need an exception.
+is short of memory. A new container may not have loaded all of its data yet, so it is measured again sooner: after each
+measurement, once it has run for twice as long, until that takes an hour. The agent runs as root without capabilities,
+and writes only to `memory.reclaim`. A node that enforces SELinux or AppArmor on host paths may need an exception.
 
 | Metric | Meaning |
 |---|---|

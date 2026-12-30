@@ -19,6 +19,7 @@ type Target struct {
 	Namespace, Pod, Container string
 	ID                        string // unique to this run of the container
 	Dir                       string // its cgroup
+	Started                   time.Time
 }
 
 // Config sets how the agent spreads measurements over the node.
@@ -26,7 +27,8 @@ type Config struct {
 	Meter meter.Config
 	// Tick is the time between two samples of a container under measurement.
 	Tick time.Duration
-	// Every is the time between two measurements of a container.
+	// Every is the most time between two measurements of a container. A new one may not have loaded all of its data yet,
+	// so after each measurement it is measured again once it has run for twice as long.
 	Every time.Duration
 	// Parallel is the number of containers under measurement at once.
 	Parallel int
@@ -121,7 +123,7 @@ func (a *Agent) track(ctx context.Context, c *container, log *slog.Logger) {
 	for a.turn(ctx) {
 		status, err := a.measure(ctx, c)
 		<-a.slots
-		pause := a.cfg.Every
+		pause := min(a.cfg.Every, max(a.cfg.Meter.Horizon, time.Since(c.Started)))
 		switch {
 		case err == nil:
 			log.Info("measured", "result", status.Phase, "cache", status.Cache, "slack", status.Slack.Total(),

@@ -15,10 +15,12 @@ import (
 	"github.com/kyleseneker/refault/internal/agent"
 )
 
+var started = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+
 func status(name, id string, running bool) corev1.ContainerStatus {
 	s := corev1.ContainerStatus{Name: name, ContainerID: id}
 	if running {
-		s.State.Running = &corev1.ContainerStateRunning{}
+		s.State.Running = &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(started)}
 	}
 	return s
 }
@@ -35,7 +37,7 @@ func TestTargets(t *testing.T) {
 	sidecar := pod("cart", status("app", "containerd://"+idA, true))
 	sidecar.Status.InitContainerStatuses = []corev1.ContainerStatus{status("proxy", "cri-o://"+idB, true)}
 	target := func(container, id string) agent.Target {
-		return agent.Target{Namespace: "shop", Pod: "cart", Container: container, ID: id, Dir: filepath.Join(root, id)}
+		return agent.Target{Namespace: "shop", Pod: "cart", Container: container, ID: id, Dir: filepath.Join(root, id), Started: started}
 	}
 	tests := []struct {
 		name string
