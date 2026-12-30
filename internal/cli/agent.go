@@ -18,12 +18,16 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/kyleseneker/refault/internal/agent"
+	"github.com/kyleseneker/refault/internal/cgroup"
 	"github.com/kyleseneker/refault/internal/kube"
 )
 
+// nodePressure is a variable because not every machine that runs the tests has pressure accounting.
+var nodePressure = cgroup.NodePressure
+
 func runAgent(ctx context.Context, args []string, _, stderr io.Writer) error {
 	fs := flag.NewFlagSet("refault agent", flag.ContinueOnError)
-	m, tick := meterFlags(fs)
+	m, tick, blind := meterFlags(fs)
 	o := kube.Options{}
 	fs.StringVar(&o.Node, "node", os.Getenv("NODE_NAME"), "name of this node (default $NODE_NAME)")
 	fs.StringVar(&o.Selector, "selector", "refault/measure=true", "label selector of the pods to measure")
@@ -42,6 +46,9 @@ func runAgent(ctx context.Context, args []string, _, stderr io.Writer) error {
 	if *parallel < 1 {
 		return errors.New("-parallel must be at least 1")
 	}
+	if _, err := nodePressure(); err != nil && !*blind {
+		return err
+	}
 	config, err := clusterConfig(*kubeconfig)
 	if err != nil {
 		return err
@@ -56,7 +63,9 @@ func runAgent(ctx context.Context, args []string, _, stderr io.Writer) error {
 	}
 
 	log := slog.New(slog.NewJSONHandler(stderr, nil))
-	a := agent.New(agent.Config{Meter: *m, Tick: *tick, Every: *every, Parallel: *parallel, MaxPressure: *pressure}, log)
+	a := agent.New(agent.Config{
+		Meter: *m, Tick: *tick, Every: *every, Parallel: *parallel, MaxPressure: *pressure, Blind: *blind,
+	}, log)
 	server := serve(l, a)
 	log.Info("started", "node", o.Node, "selector", o.Selector, "listen", l.Addr().String(), "horizon", m.Horizon.String())
 	kube.Watch(ctx, client, o, func(t []agent.Target) { a.Sync(ctx, t) })

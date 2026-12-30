@@ -32,6 +32,8 @@ type Config struct {
 	Parallel int
 	// MaxPressure is the share of time that tasks on the node may wait for memory before measurements stop.
 	MaxPressure float64
+	// Blind is whether to measure where the kernel has no pressure accounting. Nothing then stops a measurement that hurts.
+	Blind bool
 }
 
 // Agent measures the containers that Sync names.
@@ -52,11 +54,17 @@ func New(cfg Config, log *slog.Logger) *Agent {
 	return &Agent{
 		cfg:        cfg,
 		log:        log,
-		open:       func(dir string) (meter.Group, error) { return cgroup.Open(dir) },
-		pressure:   cgroup.NodePressure,
+		open:       func(dir string) (meter.Group, error) { return cgroup.Open(dir, cfg.Blind) },
+		pressure:   nodePressure,
 		slots:      make(chan struct{}, cfg.Parallel),
 		containers: map[string]*container{},
 	}
+}
+
+// nodePressure counts a node whose pressure cannot be read as calm. The caller of New sees to it that this is wanted.
+func nodePressure() float64 {
+	p, _ := cgroup.NodePressure()
+	return p
 }
 
 // container is a target and what is known about it.

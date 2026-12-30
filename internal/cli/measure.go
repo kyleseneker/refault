@@ -27,12 +27,12 @@ type report struct {
 
 func measure(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("refault measure", flag.ContinueOnError)
-	cfg, tick := meterFlags(fs)
+	cfg, tick, blind := meterFlags(fs)
 	asJSON := fs.Bool("json", false, "print the result as JSON")
 	if err := parse(fs, args, stderr, 1); err != nil {
 		return err
 	}
-	g, err := cgroup.Open(fs.Arg(0))
+	g, err := cgroup.Open(fs.Arg(0), *blind)
 	if err != nil {
 		return err
 	}

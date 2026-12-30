@@ -76,15 +76,19 @@ func TestOpen(t *testing.T) {
 	tests := []struct {
 		name    string
 		missing []string
+		blind   bool
 		err     string
 	}{
 		{name: "cgroup"},
+		{name: "no memory pressure", missing: []string{"memory.pressure"}, err: "memory.pressure: no pressure accounting"},
+		{name: "no io pressure", missing: []string{"io.pressure"}, err: "io.pressure: no pressure accounting"},
+		{name: "no pressure, as agreed", missing: []string{"memory.pressure", "io.pressure"}, blind: true},
 		{name: "another directory", missing: []string{"memory.current"}, err: "not a cgroup v2 directory"},
 		{name: "old kernel", missing: []string{"memory.reclaim"}, err: "needs Linux 5.19"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			checkErr(t, func() error { _, err := Open(fake(t, nil, tt.missing)); return err }(), tt.err)
+			checkErr(t, func() error { _, err := Open(fake(t, nil, tt.missing), tt.blind); return err }(), tt.err)
 		})
 	}
 }
@@ -141,12 +145,16 @@ func TestRead(t *testing.T) {
 		changed map[string]string
 		missing []string
 		dirs    []string
+		blind   bool
 		want    Sample
 		err     string
 	}{
 		{name: "all files", want: full},
-		{name: "no pressure accounting", missing: []string{"memory.pressure", "io.pressure"}, want: noStall},
-		{name: "empty pressure files", changed: map[string]string{"memory.pressure": "", "io.pressure": ""}, want: noStall},
+		{name: "all files, though blind", blind: true, want: full},
+		{name: "no pressure accounting", missing: []string{"memory.pressure", "io.pressure"}, blind: true, want: noStall},
+		{name: "empty pressure files", changed: map[string]string{"memory.pressure": "", "io.pressure": ""}, blind: true, want: noStall},
+		{name: "memory pressure goes away", missing: []string{"memory.pressure"}, err: "memory.pressure: no pressure accounting"},
+		{name: "io pressure goes away", missing: []string{"io.pressure"}, err: "io.pressure: no pressure accounting"},
 		{name: "current is gone", dirs: []string{"memory.current"}, err: "memory.current"},
 		{name: "current is not a number", changed: map[string]string{"memory.current": "max\n"}, err: "memory.current"},
 		{name: "stat is gone", missing: []string{"memory.stat"}, err: "memory.stat"},
@@ -155,7 +163,7 @@ func TestRead(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			g := &Group{dir: fake(t, tt.changed, tt.missing, tt.dirs...)}
+			g := &Group{dir: fake(t, tt.changed, tt.missing, tt.dirs...), blind: tt.blind}
 			got, err := g.Read()
 			checkErr(t, err, tt.err)
 			if got.Time = (time.Time{}); err == nil && got != tt.want {
@@ -248,11 +256,13 @@ func TestNodePressure(t *testing.T) {
 		name    string
 		content string // no file when empty
 		want    float64
+		err     string
 	}{
 		{name: "calm", content: noPressure},
 		{name: "short of memory", content: "some avg10=12.50 avg60=0.00 avg300=0.00 total=0\n", want: 0.125},
-		{name: "no pressure accounting"},
-		{name: "unknown format", content: "none\n"},
+		{name: "no pressure accounting", err: "no pressure accounting"},
+		{name: "unknown format", content: "none\n", err: "no pressure accounting"},
+		{name: "not a number", content: "some avg10=x\n", err: "invalid syntax"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -262,12 +272,14 @@ func TestNodePressure(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if got := nodePressure(path); math.Abs(got-tt.want) > 1e-9 {
+			got, err := nodePressure(path)
+			checkErr(t, err, tt.err)
+			if math.Abs(got-tt.want) > 1e-9 {
 				t.Errorf("pressure = %v, want %v", got, tt.want)
 			}
 		})
 	}
-	if got := NodePressure(); got < 0 || got > 1 {
-		t.Errorf("pressure of this machine = %v", got)
+	if got, err := NodePressure(); got < 0 || got > 1 || err != nil && !errors.Is(err, ErrPressure) {
+		t.Errorf("pressure of this machine = %v, %v", got, err)
 	}
 }

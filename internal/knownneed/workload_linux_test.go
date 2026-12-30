@@ -297,7 +297,7 @@ func TestMeasuredNeed(t *testing.T) {
 			if tt.limit > 0 {
 				setLimit(t, dir, uint64(tt.limit)*mib)
 			}
-			g, err := cgroup.Open(dir)
+			g, err := cgroup.Open(dir, false)
 			if err != nil {
 				t.Fatal(err)
 			}

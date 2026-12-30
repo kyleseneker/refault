@@ -52,7 +52,7 @@ func TestParse(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			fs := flag.NewFlagSet("test", flag.ContinueOnError)
-			cfg, _ := meterFlags(fs)
+			cfg, _, _ := meterFlags(fs)
 			if err := parse(fs, tt.args, new(bytes.Buffer), tt.want); !errors.Is(err, tt.err) {
 				t.Errorf("error = %v, want %v", err, tt.err)
 			}
