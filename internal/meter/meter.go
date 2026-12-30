@@ -452,10 +452,15 @@ type Group interface {
 // pollEvery is how often Run polls. Each time takes a tenth of a millisecond.
 const pollEvery = 20 * time.Millisecond
 
-// Run measures g to the end. It samples it every tick and reports each step to progress, which may be nil. Once ctx is
-// done, which progress may see to, it evicts nothing more.
+// samplesPerHorizon is how many samples Run takes at least. The stall budget can stop a round only between two of them,
+// and the round evicts for just a quarter of a horizon.
+const samplesPerHorizon = 30
+
+// Run measures g to the end. It samples it every tick, or more often if the horizon is short, and reports each step to
+// progress, which may be nil. Once ctx is done, which progress may see to, it evicts nothing more.
 func Run(ctx context.Context, g Group, cfg Config, tick time.Duration, progress func(cgroup.Sample, Status)) (Status, error) {
 	m := New(cfg)
+	tick = min(tick, max(cfg.Horizon/samplesPerHorizon, time.Millisecond))
 	t, poll := time.NewTicker(tick), time.NewTicker(pollEvery)
 	defer t.Stop()
 	defer poll.Stop()

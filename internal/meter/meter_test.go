@@ -445,10 +445,16 @@ func TestRun(t *testing.T) {
 		cold       int           // MiB beside the 100 that are in use
 		stop       time.Duration // how long after the start it is stopped; never when zero
 		noProgress bool
+		horizon    time.Duration // a minute when zero
+		tick       time.Duration // two seconds when zero
+		every      time.Duration // time between two samples; two seconds when zero
 		want       Phase
 		err        error
 	}{
 		{name: "to the end", cold: 200, want: Settled},
+		{name: "with more samples", cold: 200, tick: s / 2, every: s / 2, want: Settled},
+		{name: "with a short horizon", cold: 200, horizon: 15 * s, every: s / 2, want: Settled},
+		{name: "with an absurd horizon", horizon: 10, every: s / 1000, want: Settled},
 		{name: "without progress", noProgress: true, want: Settled},
 		{name: "cgroup is gone", group: group{readErr: errRead}, want: Baseline, err: errRead},
 		{name: "cgroup goes away", group: group{goneErr: errRead}, want: Evict, err: errRead},
@@ -472,7 +478,14 @@ func TestRun(t *testing.T) {
 					atStop = g.count.Evicted
 					cancel(errStop)
 				}
+				cfg := DefaultConfig()
+				cfg.Horizon = cmp.Or(tt.horizon, cfg.Horizon)
+				var last time.Time
 				progress := func(cgroup.Sample, Status) {
+					if every := cmp.Or(tt.every, 2*s); steps > 0 && time.Since(last) != every {
+						t.Fatalf("%s between two samples, want %s", time.Since(last), every)
+					}
+					last = time.Now()
 					if steps++; tt.stop > 0 && time.Since(began) == tt.stop {
 						stop()
 					}
@@ -486,7 +499,7 @@ func TestRun(t *testing.T) {
 				if tt.noProgress {
 					progress = nil
 				}
-				got, err := Run(ctx, g, DefaultConfig(), 2*s, progress)
+				got, err := Run(ctx, g, cfg, cmp.Or(tt.tick, 2*s), progress)
 				if got.Phase != tt.want || !errors.Is(err, tt.err) {
 					t.Errorf("phase %s, error %v; want %s and %v", got.Phase, err, tt.want, tt.err)
 				}
