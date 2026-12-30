@@ -315,7 +315,7 @@ func TestMeasuredNeed(t *testing.T) {
 		lo, hi int  // MiB of cache
 		slack  bool // part of the result may be untested
 		either bool // may also end unsettled, which leaves the need high and reports no slack
-		alone  bool // too large to run beside others
+		alone  bool // too large to run beside others, or needs more of the disk than they leave
 		reads  int  // most reads per second that the disk does for it; as many as it can when zero
 	}{
 		{name: "read", want: meter.Settled, lo: 95, hi: 120},
@@ -324,7 +324,7 @@ func TestMeasuredNeed(t *testing.T) {
 		{name: "hot read, cold mmap", change: func(w *Workload) { w.ColdMapped = true }, want: meter.Settled, lo: 95, hi: 120},
 		{name: "hot read, cold mmap, no burst", change: func(w *Workload) { w.ColdMapped = true }, burst: 1, want: meter.Settled, lo: 95, hi: 305, slack: true},
 		// Its reads wait for each other. With no stall budget, data that a slow disk holds up would pass for cold.
-		{name: "random read, cold mmap", budget: 0.3, change: func(w *Workload) {
+		{name: "random read, cold mmap", alone: true, budget: 0.3, change: func(w *Workload) {
 			*w = Workload{Heap: 150, Random: 100, RandomPeriod: 3 * config().Horizon, Cold: 60, ColdMapped: true}
 		}, want: meter.Settled, lo: 80, hi: 120},
 		{name: "streaming", change: func(w *Workload) { w.Stream = 4 }, want: meter.Settled, lo: 95, hi: 140, slack: true},
@@ -334,7 +334,8 @@ func TestMeasuredNeed(t *testing.T) {
 		{name: "cold heap", change: func(w *Workload) { w.ColdHeap = 150 }, want: meter.Settled, lo: 95, hi: 120},
 		{name: "constrained", change: func(w *Workload) { w.Cold = 0 }, limit: 110, want: meter.Constrained},
 		{name: "constrained later", limit: 135, later: true, want: meter.Constrained},
-		{name: "two processes", change: func(w *Workload) { *w = Workload{Heap: 25, Hot: 25, Warm: 25, Cold: 100} },
+		// The last step evicts some 75 MiB at once. Mapped data that is not back one horizon later is missing from the need.
+		{name: "two processes", alone: true, change: func(w *Workload) { *w = Workload{Heap: 25, Hot: 25, Warm: 25, Cold: 100} },
 			beside: &Workload{Heap: 25, Hot: 25, Warm: 25, Cold: 100, HotMapped: true, ColdMapped: true}, want: meter.Settled, lo: 95, hi: 120},
 		{name: "shared memory", change: func(w *Workload) { w.Shared = 100 }, want: meter.Settled, lo: 95, hi: 120},
 		{name: "file in memory, cold mmap", change: func(w *Workload) { w.ColdMapped, w.InMemory = true, 200 }, want: meter.Settled, lo: 95, hi: 120},
@@ -545,7 +546,10 @@ func reread(t *testing.T, g *cgroup.Group, dir string, limit uint64, window time
 	setLimit(t, dir, limit)
 	time.Sleep(window)
 	a := read(t, g)
-	time.Sleep(window)
+	for time.Since(a.Time) < window {
+		time.Sleep(20 * time.Millisecond)
+		g.Poll() // or a thread that waits all the time hardly shows
+	}
 	b := read(t, g)
 	events, err := os.ReadFile(filepath.Join(dir, "memory.events"))
 	if err != nil {
