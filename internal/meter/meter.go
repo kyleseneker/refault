@@ -97,7 +97,7 @@ type Meter struct {
 	cfg    Config
 	status Status
 
-	last  cgroup.Sample
+	last  cgroup.Sample // the latest, from a step or right after a reclaim
 	mark  cgroup.Sample // start of the current phase
 	round cgroup.Sample // start of the current round
 
@@ -156,7 +156,26 @@ func (m *Meter) Step(s cgroup.Sample) uint64 {
 }
 
 // Reclaimed notes what a reclaim has left. By the next step, data in constant use is back as if it had never been gone.
-func (m *Meter) Reclaimed(s cgroup.Sample) { m.last.Mapped = s.Mapped }
+func (m *Meter) Reclaimed(s cgroup.Sample) { m.last = s }
+
+// Stop ends a measurement early, without a result. Its status then includes what the round under way has cost so far.
+func (m *Meter) Stop() Status {
+	if m.status.Phase == Evict || m.status.Phase == Watch {
+		m.charge(m.last)
+	}
+	return m.status
+}
+
+// charge adds the cost of the current round up to s to the status, and returns it: the bytes that were evicted, and
+// those that were read back on top of what the cgroup reads back undisturbed.
+func (m *Meter) charge(s cgroup.Sample) (evicted, returned float64) {
+	evicted = float64(s.Evicted - m.round.Evicted)
+	reread := float64(s.Refaulted - m.round.Refaulted)
+	returned = max(0, reread-m.reread*s.Time.Sub(m.round.Time).Seconds())
+	m.status.Evicted += uint64(evicted)
+	m.status.Returned += uint64(returned)
+	return evicted, returned
+}
 
 // arrive notes how much new data the last horizon has brought, if that is more than any horizon before it.
 func (m *Meter) arrive(s cgroup.Sample) {
@@ -264,16 +283,13 @@ func (m *Meter) overBudget(s cgroup.Sample) bool {
 // judge ends a round one horizon after its last eviction.
 func (m *Meter) judge(s cgroup.Sample) {
 	elapsed := s.Time.Sub(m.round.Time).Seconds()
-	evicted := float64(s.Evicted - m.round.Evicted)
+	evicted, returned := m.charge(s)
 	reread := float64(s.Refaulted - m.round.Refaulted)
 	shrunk := float64(m.round.Cache()) - float64(s.Cache())
-	returned := max(0, reread-m.reread*elapsed)
 	added := arrived(m.round, s)
 	m.inflow = added / elapsed
 	m.added += added
 	m.ahead -= evicted
-	m.status.Evicted += uint64(evicted)
-	m.status.Returned += uint64(returned)
 	m.held = append(m.held, s.Cache())
 	m.quiet = append(m.quiet, float64(m.counted(s))-arrived(m.mark, s))
 
@@ -393,7 +409,8 @@ type Group interface {
 	Reclaim(bytes uint64) error
 }
 
-// Run measures g to the end. It samples it every tick and reports each step to progress, which may be nil.
+// Run measures g to the end. It samples it every tick and reports each step to progress, which may be nil. Once ctx is
+// done, which progress may see to, it evicts nothing more.
 func Run(ctx context.Context, g Group, cfg Config, tick time.Duration, progress func(cgroup.Sample, Status)) (Status, error) {
 	m := New(cfg)
 	t := time.NewTicker(tick)
@@ -401,7 +418,7 @@ func Run(ctx context.Context, g Group, cfg Config, tick time.Duration, progress 
 	for {
 		s, err := g.Read()
 		if err != nil {
-			return m.Status(), err
+			return m.Stop(), err
 		}
 		n := m.Step(s)
 		if progress != nil {
@@ -410,18 +427,21 @@ func Run(ctx context.Context, g Group, cfg Config, tick time.Duration, progress 
 		if m.Status().Phase.Done() {
 			return m.Status(), nil
 		}
+		if ctx.Err() != nil {
+			return m.Stop(), context.Cause(ctx)
+		}
 		if n > 0 {
 			if err := g.Reclaim(n); err != nil {
-				return m.Status(), err
+				return m.Stop(), err
 			}
 			if s, err = g.Read(); err != nil {
-				return m.Status(), err
+				return m.Stop(), err
 			}
 			m.Reclaimed(s)
 		}
 		select {
 		case <-ctx.Done():
-			return m.Status(), context.Cause(ctx)
+			return m.Stop(), context.Cause(ctx)
 		case <-t.C:
 		}
 	}

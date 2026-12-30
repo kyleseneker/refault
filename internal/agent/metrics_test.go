@@ -24,14 +24,19 @@ func TestCollect(t *testing.T) {
 		name            string
 		group           *group
 		current, result meter.Status
+		measuring       bool
 		want            map[string]string // metric, with any extra label, to value
 	}{
 		{name: "before the first measurement", group: &group{cache: 100 * mib},
 			want: map[string]string{"measuring": "0", "usage_bytes": "1.572864e+08", "fixed_bytes": "5.24288e+07",
 				"working_set_bytes": "5.24288e+07", "evicted_bytes_total": "1000", "returned_bytes_total": "500"}},
 		{name: "during the first measurement", group: &group{cache: 100 * mib},
-			current: meter.Status{Phase: meter.Watch, Evicted: 20, Returned: 10},
+			current: meter.Status{Phase: meter.Watch, Evicted: 20, Returned: 10}, measuring: true,
 			want: map[string]string{"measuring": "1", "usage_bytes": "1.572864e+08", "fixed_bytes": "5.24288e+07",
+				"working_set_bytes": "5.24288e+07", "evicted_bytes_total": "1020", "returned_bytes_total": "510"}},
+		{name: "after a measurement that was stopped", group: &group{cache: 100 * mib},
+			current: meter.Status{Phase: meter.Watch, Evicted: 20, Returned: 10},
+			want: map[string]string{"measuring": "0", "usage_bytes": "1.572864e+08", "fixed_bytes": "5.24288e+07",
 				"working_set_bytes": "5.24288e+07", "evicted_bytes_total": "1020", "returned_bytes_total": "510"}},
 		{name: "after a measurement", group: &group{cache: 100 * mib},
 			current: meter.Status{Phase: meter.Settled},
@@ -47,6 +52,7 @@ func TestCollect(t *testing.T) {
 			a, _ := newAgent(nil)
 			a.containers["a"] = &container{
 				Target: target("a"), group: tt.group, current: tt.current, result: tt.result, evicted: 1000, returned: 500,
+				measuring: tt.measuring,
 			}
 			var want strings.Builder
 			for name, value := range tt.want {

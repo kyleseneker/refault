@@ -129,6 +129,13 @@ func TestTrack(t *testing.T) {
 				}
 				return 0
 			}, after: 30 * time.Minute, finished: []string{"a"}, log: "the node is short of memory"},
+		{name: "owns up to what a stopped measurement cost", groups: map[string]*group{"a": {cache: 100 * mib}},
+			pressure: func(d time.Duration) float64 {
+				if d > 70*time.Second {
+					return 0.5
+				}
+				return 0
+			}, after: 5 * time.Minute, log: "the node is short of memory"},
 		{name: "reports a failure", groups: map[string]*group{"a": {err: errors.New("cgroup is gone")}},
 			after: time.Minute, log: "cgroup is gone"},
 	}
@@ -152,6 +159,10 @@ func TestTrack(t *testing.T) {
 					c.mu.Lock()
 					if c.result.Phase == meter.Settled {
 						got = append(got, id)
+					}
+					s, _ := c.group.Read()
+					if counted := c.evicted + c.current.Evicted; !c.measuring && counted != s.Evicted {
+						t.Errorf("%s: counted %d bytes of the %d evicted", id, counted, s.Evicted)
 					}
 					c.mu.Unlock()
 				}
