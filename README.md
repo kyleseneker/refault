@@ -21,12 +21,12 @@ need the same 100 MiB of page cache on top of their heap (Linux 6.15, sizes in M
 | writes 30 MiB at once every third horizon | 353 | 53 | 185 | 184 |
 | is short of memory | 89 | 52 | "constrained" | 154 |
 
-With refault's figure plus 10% as its memory limit, each of the first ten read next to nothing back. At 20%
-below their true need, each re-read more than 5 MiB/s. True need is heap, hot data and about 4 MiB for the process
-itself. Slack is what refault could not test: the need may be lower by up to that. It varies from run to run.
-`make test-kernel` repeats the measurement on your kernel in about three minutes. On x86 with Linux 7.0 the needs were
-within 2 MiB of these, except 232 to 251 for the random reads, 168 to 180 for the stream, 165 to 167 for the log and 186
-to 188 for the bursts.
+With refault's figure plus 10% as its memory limit, each of the first ten read next to nothing back. At 20% below their
+true need, each re-read more than 5 MiB/s. True need is heap, hot data and about 4 MiB for the process itself. Slack is
+what refault could not test: the need may be lower by up to that. It varies from run to run. `make test-kernel` repeats
+the measurement on your kernel in about three minutes. On x86 with Linux 7.0 the needs were within 2 MiB of these,
+except 227 to 251 for the random reads, 168 to 180 for the stream, 165 to 171 for the log and 176 to 212 for the bursts.
+The 227 was too low: with 10% on top, that pod waited for memory or the disk half of the time.
 
 Real applications, each under a steady load, with the smallest memory limit that did not slow it down:
 
@@ -138,14 +138,14 @@ for heap to be swapped out.
   at 513 and 753, and ran with limits of 543 and 828. With a limit of 170 the kernel killed both. Bursts more than a
   horizon apart may also end `unsettled`, as the second one did.
 - A burst counts only if it comes during the measurement. A container that uses 100 MiB of files and writes 30 at once
-  every three horizons came out at 130 to 133 of cache in nine runs, six of them `unsettled`. Bursts that are further
-  apart than a measurement takes, some ten minutes with the default horizon, can be missing from the need. And a burst
-  that the kernel has not evicted by the end would count twice, with the room for the next one. That did not happen in
-  these runs.
+  every three horizons, and so needs 130 of cache, came out at 130 to 133 in ten of twelve runs, at 122 in one and at
+  157 in one. The last counts a burst that the kernel had not evicted yet along with the next one. Six of the twelve
+  ended `unsettled`. Bursts that are further apart than a measurement takes, some ten minutes with the default horizon,
+  can be missing from the need.
 - Files in memory, as in a memory-backed volume, can hide cold mapped files. The kernel does not say how much of a
   container's shared memory is mapped, and refault takes all of it to be. With a 200 MiB file in memory, a container
   that maps 200 MiB of cold files came out 200 too high with the multi-generational LRU, in eight of eight runs on Linux
-  6.15 and in one of seven on 7.0, with no slack to show for it. With the classic LRU it was right in seven of seven.
+  6.15 and in two of nine on 7.0, with no slack to show for it. With the classic LRU it was right in eight of eight.
 - New data hides data that is used only every few minutes. With 400 MiB in use, most of it every three minutes, the need
   came out at 435 with 1 MiB/s of new data and at 587 with 4.
 - When other jobs keep the disk so busy that the container always waits, a measurement takes longer or ends `unsettled`,
