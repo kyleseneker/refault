@@ -37,6 +37,9 @@ func TestMain(m *testing.M) {
 			// Docker denies clone3, which could start the process in its cgroup.
 			err = os.WriteFile(filepath.Join(os.Getenv(cgroupEnv), "cgroup.procs"), []byte("0"), 0)
 		}
+		if err == nil && w.Waiting > 0 {
+			err = pin()
+		}
 		if err == nil {
 			err = w.Run(context.Background(), func() { fmt.Println("ready") })
 		}
@@ -44,6 +47,28 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	os.Exit(m.Run())
+}
+
+// pin keeps this process on one CPU. The kernel takes the average of what tasks wait over the CPUs on which they do, so a
+// thread that moves between eight and always waits can show as one that waits an eighth of the time.
+func pin() error {
+	var all, one unix.CPUSet
+	if err := unix.SchedGetaffinity(0, &all); err != nil {
+		return err
+	}
+	cpu := 0
+	for skip := os.Getpid() % all.Count(); skip > 0 || !all.IsSet(cpu); cpu++ {
+		if all.IsSet(cpu) {
+			skip--
+		}
+	}
+	one.Set(cpu)
+	threads, err := os.ReadDir("/proc/self/task")
+	for _, thread := range threads { // later ones start on the CPU of the one that starts them
+		id, _ := strconv.Atoi(thread.Name())
+		err = errors.Join(err, unix.SchedSetaffinity(id, &one))
+	}
+	return err
 }
 
 // kernelTest skips t unless REFAULT_KERNEL says that this process may change its cgroup hierarchy, as it may in the
@@ -164,7 +189,7 @@ func TestRun(t *testing.T) {
 		{name: "bursts read back", w: Workload{Stream: 1, StreamPeriod: time.Minute, ReadBack: true}, files: []string{"stream0"}},
 		{name: "shared memory", w: Workload{Shared: 1}},
 		{name: "file in memory", w: Workload{InMemory: 1}},
-		{name: "waiting", w: Workload{Waiting: 2}, files: []string{"waiting"}},
+		{name: "waiting", w: Workload{Waiting: 0.5}, files: []string{"waiting"}},
 		{name: "random", w: Workload{Random: 1, RandomPeriod: slice}, files: []string{"random"}},
 		{name: "nowhere for hot data", w: Workload{Hot: 1}, noDir: true, err: true},
 		{name: "no space", w: Workload{Hot: 1}, full: true, files: []string{"hot"}, err: true},
@@ -285,13 +310,13 @@ func TestMeasuredNeed(t *testing.T) {
 			want: meter.Settled, lo: 950, hi: 1200},
 		{name: "large, hot read, cold mmap", alone: true, change: func(w *Workload) { *w = Workload{Heap: 50, Hot: 250, Warm: 250, Cold: 750, ColdMapped: true} },
 			want: meter.Settled, lo: 475, hi: 1275, slack: true},
-		// Threads that wait for a slow disk anyway hide that the others wait for what was evicted. A figure may be too high then,
-		// but not too low. With many of them nothing can be told, so nothing may be evicted.
-		{name: "random read, some wait", reads: 250, budget: meter.DefaultConfig().StallBudget, change: func(w *Workload) {
-			*w = Workload{Heap: 150, Random: 100, RandomPeriod: 3 * config().Horizon, Cold: 60, ColdMapped: true, Waiting: 4}
+		// A thread that waits for a slow disk anyway hides that the others wait for what was evicted. A figure may be too high
+		// then, but not too low. If it nearly always waits, nothing can be told, so nothing may be evicted.
+		{name: "random read, a thread waits", reads: 120, budget: meter.DefaultConfig().StallBudget, change: func(w *Workload) {
+			*w = Workload{Heap: 150, Random: 100, RandomPeriod: 3 * config().Horizon, Cold: 60, ColdMapped: true, Waiting: 0.8}
 		}, want: meter.Settled, either: true, lo: 80, hi: 180},
-		{name: "random read, many wait", reads: 250, budget: meter.DefaultConfig().StallBudget, change: func(w *Workload) {
-			*w = Workload{Heap: 150, Random: 100, RandomPeriod: 3 * config().Horizon, Cold: 60, ColdMapped: true, Waiting: 32}
+		{name: "random read, a thread always waits", reads: 120, budget: meter.DefaultConfig().StallBudget, change: func(w *Workload) {
+			*w = Workload{Heap: 150, Random: 100, RandomPeriod: 3 * config().Horizon, Cold: 60, ColdMapped: true, Waiting: 1}
 		}, want: meter.Unsettled, lo: 170, hi: 180},
 	}
 	for _, tt := range tests {
@@ -339,6 +364,9 @@ func TestMeasuredNeed(t *testing.T) {
 				got.Slack.Mapped/mib, got.Slack.New/mib, got.Slack.Room/mib)
 			if got.Phase != tt.want && (!tt.either || got.Phase != meter.Unsettled) {
 				t.Fatalf("phase = %s, want %s", got.Phase, tt.want)
+			}
+			if tt.want == meter.Settled && got.Rounds == 0 {
+				t.Fatal("measured nothing")
 			}
 			if tt.want == meter.Constrained {
 				if got.Evicted != 0 {
