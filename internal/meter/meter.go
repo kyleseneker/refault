@@ -123,6 +123,7 @@ type Meter struct {
 	digging   bool     // this round is a burst
 	overspent bool     // this round went over the stall budget
 	regrown   uint64   // bytes that were mapped again this round
+	taken     uint64   // bytes that were evicted this round, but not while refault evicted
 	bounces   float64  // bounces in a row, of which those that stalls cut short count for less
 	mapped    bool     // mapped data was among what returned since the last round that was not a bounce
 	dug       bool     // a burst has found nothing cold
@@ -156,6 +157,7 @@ func (m *Meter) Step(s cgroup.Sample) uint64 {
 		m.mark, m.last = s, s
 	}
 	m.regrown += s.Mapped - min(m.last.Mapped, s.Mapped)
+	m.taken += s.Evicted - m.last.Evicted
 	m.arrive(s)
 	defer func() { m.last = s }()
 
@@ -211,7 +213,7 @@ func (m *Meter) baseline(s cgroup.Sample) {
 	m.inflow = m.added / elapsed
 	m.stall = stallShare(m.mark, s)
 	switch {
-	case reread > minCache && reread > constrainedShare*float64(s.Cache()):
+	case short(reread, 1, s):
 		m.finish(Constrained, s)
 	case s.Cache() < minCache:
 		m.finish(Settled, s)
@@ -222,11 +224,16 @@ func (m *Meter) baseline(s cgroup.Sample) {
 	}
 }
 
+// short reports whether a cgroup that re-read n bytes in some horizons, for no doing of refault, is short of memory.
+func short(n, horizons float64, s cgroup.Sample) bool {
+	return n > minCache && n > constrainedShare*horizons*float64(s.Cache())
+}
+
 func (m *Meter) begin(s cgroup.Sample) {
 	m.status.Phase = Evict
 	m.status.Rounds++
 	m.round, m.mark = s, s
-	m.asked, m.regrown, m.overspent, m.digging = 0, 0, false, false
+	m.asked, m.regrown, m.taken, m.overspent, m.digging = 0, 0, 0, false, false
 	// A cgroup that streams new data through its cache refills it during the round. Evict that much on top.
 	cache := float64(s.Cache())
 	refill, most := m.inflow*(m.cfg.Horizon+m.cfg.Horizon/evictPart).Seconds(), m.refill*cache
@@ -303,6 +310,13 @@ func (m *Meter) judge(s cgroup.Sample) {
 	elapsed := s.Time.Sub(m.round.Time).Seconds()
 	evicted, returned := m.charge(s)
 	reread := float64(s.Refaulted - m.round.Refaulted)
+	// A limit or the node takes data in use too, so the cgroup has become short of memory. What is left is not its need.
+	// The kernel can evict far more than it is asked to, and with many CPUs its counters can lag. Neither may look like that.
+	taken := min(float64(m.taken), evicted-float64(m.asked))
+	if short(min(taken, reread), elapsed/m.cfg.Horizon.Seconds(), s) {
+		m.finish(Constrained, s)
+		return
+	}
 	shrunk := float64(m.round.Cache()) - float64(s.Cache())
 	added := arrived(m.round, s)
 	m.inflow = added / elapsed

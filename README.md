@@ -104,8 +104,9 @@ All metrics are per `namespace`, `pod` and `container`, and `/metrics` describes
 ## How it works
 
 1. Watch the container for one horizon. If it is already re-reading evicted data, it is short of memory: report that
-   and leave it alone. If some task waits for memory or the disk more than 90% of the time, refault could not tell when
-   it makes others wait too: report `unsettled`, with all of the cache as needed, and leave it alone as well.
+   and leave it alone. The same goes for a container that gets short of memory later on, while it is measured. If some
+   task waits for memory or the disk more than 90% of the time, refault could not tell when it makes others wait too:
+   report `unsettled`, with all of the cache as needed, and leave it alone as well.
 2. Evict a share of its page cache through `memory.reclaim`, wait one horizon, and compare what came back with what
    the cache lost.
 3. If little came back, the evicted data was cold. Evict more. If most came back, evict less.
