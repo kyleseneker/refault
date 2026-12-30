@@ -26,7 +26,8 @@ type Config struct {
 	Confirm int
 	// MaxRounds ends a measurement that does not settle.
 	MaxRounds int
-	// StallBudget is the extra share of time that tasks may wait for memory or IO before a round stops evicting.
+	// StallBudget is the extra share of time that tasks may wait for memory or IO before a round stops evicting. It is a
+	// share of the time that a round evicts, so that one slow read does not use it up.
 	StallBudget float64
 	// Burst is the most hot cache, in bytes, that a round may evict at once to reach what the kernel evicts last.
 	Burst uint64
@@ -222,7 +223,7 @@ func worthTesting(n float64, s cgroup.Sample) uint64 {
 
 // evict spreads the round's target over a part of the horizon, or evicts it at once when digging.
 func (m *Meter) evict(s cgroup.Sample) uint64 {
-	if s.Time.After(m.last.Time) && stallShare(m.last, s) > m.stall+m.cfg.StallBudget {
+	if m.overBudget(s) {
 		m.overspent = true
 		m.status.Phase, m.mark = Watch, s
 		return 0
@@ -235,6 +236,13 @@ func (m *Meter) evict(s cgroup.Sample) uint64 {
 	due := uint64(progress*float64(m.target)) - m.asked
 	m.asked += due
 	return due
+}
+
+// overBudget reports whether tasks have waited longer in this round than it may make them wait.
+func (m *Meter) overBudget(s cgroup.Sample) bool {
+	elapsed := s.Time.Sub(m.round.Time)
+	extra := (stallShare(m.round, s) - m.stall) * elapsed.Seconds()
+	return extra > m.cfg.StallBudget*max(elapsed, m.cfg.Horizon/evictPart).Seconds()
 }
 
 // judge ends a round one horizon after its last eviction.

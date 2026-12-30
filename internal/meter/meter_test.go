@@ -34,6 +34,7 @@ type sim struct {
 	limit    int           // most chunks resident at once; zero for no limit
 	most     int           // most chunks evicted per request; zero for no limit
 	perFault time.Duration // IO stall per chunk read back
+	slow     int           // of how many chunks read back one stalls for 100 ms; zero for none
 	noFaults bool          // the kernel reads mapped chunks back before a process has to wait for them
 	busy     time.Duration // how long other jobs keep the disk busy, from the first eviction on
 	inflow   int           // new chunks per second, used once
@@ -87,7 +88,7 @@ func (k *sim) evict(n int) {
 func (k *sim) advance(d time.Duration) {
 	k.now = k.now.Add(d)
 	if since := k.now.Sub(time.Unix(1000, 0)); since > time.Minute && since < time.Minute+k.busy {
-		k.count.IOStall += d / 5
+		k.count.IOStall += d
 	}
 	for range int(float64(k.inflow) * d.Seconds()) {
 		k.chunks = append(k.chunks, &chunk{resident: true, used: k.now, loaded: k.now})
@@ -101,6 +102,9 @@ func (k *sim) advance(d time.Duration) {
 			c.resident, c.loaded = true, k.now
 			k.count.Refaulted += mib
 			k.count.IOStall += k.perFault
+			if k.slow > 0 && k.count.Refaulted/mib%uint64(k.slow) == 0 {
+				k.count.IOStall += 100 * time.Millisecond
+			}
 			if c.mapped && !k.noFaults {
 				k.count.MajorFaults += mib / readahead
 			}
@@ -134,6 +138,14 @@ func TestStep(t *testing.T) {
 		}
 	}
 	idle := func(c *chunk) bool { return c.period == 0 }
+	hotFirst := func(k *sim) { // the kernel evicts the hot data before the cold
+		k.victim = firstIn
+		for _, c := range k.chunks {
+			if idle(c) {
+				c.loaded = k.now
+			}
+		}
+	}
 	tests := []struct {
 		name     string
 		sizes    map[time.Duration]int // MiB used once every period
@@ -166,6 +178,9 @@ func TestStep(t *testing.T) {
 		{name: "reading back is slow", sizes: map[time.Duration]int{s: 200},
 			setup: func(k *sim, _ *Config) { k.perFault = 200 * time.Millisecond },
 			want:  Settled, lo: 200, hi: 200, returned: 100},
+		{name: "a slow read now and then", sizes: map[time.Duration]int{s: 40, 0: 200},
+			setup: func(k *sim, _ *Config) { hotFirst(k); k.slow = 5 },
+			want:  Settled, lo: 40, hi: 50, returned: 150},
 		{name: "other jobs keep the disk busy for a while", sizes: map[time.Duration]int{s: 100, 0: 200},
 			setup: func(k *sim, _ *Config) { k.busy = 10 * time.Minute },
 			want:  Settled, lo: 100, hi: 120, returned: 100},
