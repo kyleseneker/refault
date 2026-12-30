@@ -18,6 +18,7 @@ func cgroupDir(t *testing.T) string {
 	dir := t.TempDir()
 	for name, content := range map[string]string{
 		"memory.current": "104857600\n", "memory.stat": "file 1048576\ninactive_file 1048576\n", "memory.reclaim": "",
+		"memory.pressure": "some total=0\n", "io.pressure": "some total=0\n",
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
 			t.Fatal(err)
@@ -30,6 +31,10 @@ func TestMeasure(t *testing.T) {
 	cancelled, cancel := context.WithCancel(t.Context())
 	cancel()
 	fast := []string{"-horizon", "20ms", "-tick", "5ms"}
+	noPressure := cgroupDir(t)
+	if err := os.Remove(filepath.Join(noPressure, "io.pressure")); err != nil {
+		t.Fatal(err)
+	}
 	tests := []struct {
 		name string
 		ctx  context.Context
@@ -41,6 +46,8 @@ func TestMeasure(t *testing.T) {
 		{name: "json", args: append(fast, "-json", cgroupDir(t)), want: `{"result":"settled","need":104857600,"fixed":103809024,"cache":1048576,`},
 		{name: "interrupted", ctx: cancelled, args: []string{cgroupDir(t)}, err: "context canceled"},
 		{name: "no directory", err: "usage"},
+		{name: "no pressure accounting", args: append(fast, noPressure), err: "psi=1"},
+		{name: "no pressure accounting, as agreed", args: append(fast, "-without-pressure", noPressure), want: "need: 100 MiB"},
 		{name: "not a cgroup", args: []string{t.TempDir()}, err: "not a cgroup"},
 	}
 	for _, tt := range tests {

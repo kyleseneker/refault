@@ -70,6 +70,9 @@ func TestNew(t *testing.T) {
 	if _, err := a.open(t.TempDir()); err == nil {
 		t.Error("opened a directory that is not a cgroup")
 	}
+	if p := a.pressure(); p < 0 || p > 1 {
+		t.Errorf("pressure of this machine = %v", p)
+	}
 }
 
 func TestSync(t *testing.T) {

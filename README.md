@@ -54,7 +54,10 @@ swap, on nodes that enforce SELinux or AppArmor on containers, or in production.
 
 ## Measure one cgroup
 
-Needs Linux 5.19 with cgroup v2, and root to write to `memory.reclaim`.
+Needs Linux 5.19 with cgroup v2, root to write to `memory.reclaim`, and pressure accounting. Some distributions, such as
+CentOS Stream 9 and 10, have that off unless the kernel boots with `psi=1`. Without it refault could not tell when a
+measurement slows the container down, so it refuses to run, as an agent too. `-without-pressure` makes it go on, with
+nothing to stop a measurement that hurts.
 
 ```console
 $ make build

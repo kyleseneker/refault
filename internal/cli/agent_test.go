@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/kyleseneker/refault/internal/cgroup"
 )
 
 // kubeconfig returns the path of a configuration for a cluster at url.
@@ -83,14 +85,18 @@ func TestRunAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	tests := []struct {
-		name string
-		args []string
-		log  string // ends the run
-		also string // in the log by then
-		err  string
+		name  string
+		args  []string
+		noPSI bool   // the node has no pressure accounting
+		log   string // ends the run
+		also  string // in the log by then
+		err   string
 	}{
 		{name: "measures the pods of the node", args: []string{"-node", "node1", "-kubeconfig", good, "-listen", "127.0.0.1:0",
 			"-cgroup-root", root, "-horizon", "20ms", "-tick", "5ms"}, log: `"container":"app","result":"settled"`, also: `"horizon":"20ms"`},
+		{name: "measures without pressure accounting, as agreed", args: []string{"-node", "node1", "-kubeconfig", good, "-listen", "127.0.0.1:0",
+			"-cgroup-root", root, "-horizon", "20ms", "-tick", "5ms", "-without-pressure"}, noPSI: true, log: `"container":"app","result":"settled"`},
+		{name: "no pressure accounting", args: []string{"-node", "node1", "-kubeconfig", good}, noPSI: true, err: "psi=1"},
 		{name: "wrong flag", args: []string{"-nodes", "1"}, err: "usage"},
 		{name: "no node", err: "NODE_NAME"},
 		{name: "no slots", args: []string{"-node", "node1", "-parallel", "0"}, err: "-parallel"},
@@ -102,6 +108,14 @@ func TestRunAgent(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			real := nodePressure
+			defer func() { nodePressure = real }()
+			nodePressure = func() (float64, error) {
+				if tt.noPSI {
+					return 0, cgroup.ErrPressure
+				}
+				return 0, nil
+			}
 			ctx, stop := context.WithTimeout(t.Context(), 10*time.Second)
 			defer stop()
 			stderr := &stopper{text: tt.log, stop: stop}

@@ -16,6 +16,9 @@ import (
 // ErrSwap means a reclaim could push heap out to swap and this kernel offers no way to forbid it.
 var ErrSwap = errors.New("cgroup can swap and the kernel's memory.reclaim has no swappiness argument (needs Linux 6.11)")
 
+// ErrPressure means that the kernel does not say how long tasks wait, so nothing would stop a measurement that hurts.
+var ErrPressure = errors.New("no pressure accounting (some distributions need psi=1 on the kernel command line)")
+
 // Sample is the state of a cgroup at one moment. Sizes are bytes. The counters and the stall times only ever grow.
 type Sample struct {
 	Time            time.Time
@@ -47,19 +50,27 @@ func sub(a, b uint64) uint64 { return a - min(a, b) }
 type Group struct {
 	dir      string
 	fileOnly bool // the kernel takes swappiness=0
+	blind    bool // go on without pressure accounting
 	canSwap  bool
 	request  func(string) error // writes to memory.reclaim
 }
 
-// Open checks that dir is a cgroup whose memory can be read and reclaimed.
-func Open(dir string) (*Group, error) {
+// Open checks that dir is a cgroup whose memory can be read and reclaimed. It also has to have pressure accounting, unless
+// blind is set. Stall times then read as zero where there is none.
+func Open(dir string, blind bool) (*Group, error) {
 	if _, err := os.Stat(filepath.Join(dir, "memory.current")); err != nil {
 		return nil, fmt.Errorf("not a cgroup v2 directory with the memory controller: %w", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "memory.reclaim")); err != nil {
 		return nil, fmt.Errorf("no memory.reclaim (needs Linux 5.19): %w", err)
 	}
-	g := &Group{dir: dir, fileOnly: true, canSwap: canSwap(dir, "/proc/meminfo")}
+	g := &Group{dir: dir, fileOnly: true, canSwap: canSwap(dir, "/proc/meminfo"), blind: blind}
+	if _, err := g.stall("memory.pressure"); err != nil {
+		return nil, err
+	}
+	if _, err := g.stall("io.pressure"); err != nil {
+		return nil, err
+	}
 	g.request = g.write
 	return g, nil
 }
@@ -97,11 +108,20 @@ func (g *Group) Read() (Sample, error) {
 	s.Evicted = stat["pgsteal"] * page
 	s.Refaulted = stat["workingset_refault_file"] * page
 	s.MajorFaults = stat["pgmajfault"]
-	if s.MemStall, err = readStall(filepath.Join(g.dir, "memory.pressure")); err != nil {
+	if s.MemStall, err = g.stall("memory.pressure"); err != nil {
 		return s, err
 	}
-	s.IOStall, err = readStall(filepath.Join(g.dir, "io.pressure"))
+	s.IOStall, err = g.stall("io.pressure")
 	return s, err
+}
+
+// stall returns the total time in which some task of the cgroup waited, by the pressure file of that name.
+func (g *Group) stall(name string) (time.Duration, error) {
+	d, err := readStall(filepath.Join(g.dir, name))
+	if g.blind && errors.Is(err, ErrPressure) {
+		return 0, nil
+	}
+	return d, err
 }
 
 // Reclaim asks the kernel to take back up to n bytes of cache, never heap. Getting less than n is not an error.
@@ -157,38 +177,48 @@ func readKeyed(path string) (map[string]uint64, error) {
 	return m, sc.Err()
 }
 
-// readStall returns the total time in which some task waited. A kernel without pressure accounting reads as zero.
-func readStall(path string) (time.Duration, error) {
+// readPressure returns what a pressure file says about the time in which some task waited.
+func readPressure(path string) (string, error) {
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.EOPNOTSUPP) {
-		return 0, nil
+		return "", fmt.Errorf("%s: %w", path, ErrPressure)
 	}
+	if err != nil {
+		return "", err
+	}
+	for line := range strings.Lines(string(b)) {
+		if some, ok := strings.CutPrefix(line, "some "); ok {
+			return some, nil
+		}
+	}
+	return "", fmt.Errorf("%s: %w", path, ErrPressure)
+}
+
+// readStall returns the total time in which some task waited.
+func readStall(path string) (time.Duration, error) {
+	some, err := readPressure(path)
 	if err != nil {
 		return 0, err
 	}
-	for line := range strings.Lines(string(b)) {
-		if _, total, ok := strings.Cut(line, "total="); ok && strings.HasPrefix(line, "some ") {
-			us, err := strconv.ParseInt(strings.TrimSpace(total), 10, 64)
-			if err != nil {
-				return 0, fmt.Errorf("%s: %w", path, err)
-			}
-			return time.Duration(us) * time.Microsecond, nil
-		}
+	_, total, _ := strings.Cut(some, "total=")
+	us, err := strconv.ParseInt(strings.TrimSpace(total), 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("%s: %w", path, err)
 	}
-	return 0, nil
+	return time.Duration(us) * time.Microsecond, nil
 }
 
 // NodePressure returns the share of the last ten seconds in which some task on this machine waited for memory.
-func NodePressure() float64 { return nodePressure("/proc/pressure/memory") }
+func NodePressure() (float64, error) { return nodePressure("/proc/pressure/memory") }
 
-func nodePressure(path string) float64 {
-	b, err := os.ReadFile(path)
+func nodePressure(path string) (float64, error) {
+	some, err := readPressure(path)
 	if err != nil {
-		return 0
+		return 0, err
 	}
 	var avg10 float64
-	if _, err := fmt.Sscanf(string(b), "some avg10=%f", &avg10); err != nil {
-		return 0
+	if _, err := fmt.Sscanf(some, "avg10=%f", &avg10); err != nil {
+		return 0, fmt.Errorf("%s: %w", path, err)
 	}
-	return avg10 / 100
+	return avg10 / 100, nil
 }
