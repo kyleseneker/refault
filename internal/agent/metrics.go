@@ -59,7 +59,7 @@ func (c *container) collect(ch chan<- prometheus.Metric) {
 		ch <- prometheus.MustNewConstMetric(d, kind, v, append([]string{c.Namespace, c.Pod, c.Container}, extra...)...)
 	}
 	measuring := 0.0
-	if c.current.Phase != "" && !c.current.Phase.Done() {
+	if c.measuring {
 		measuring = 1
 	}
 	emit(measuringDesc, prometheus.GaugeValue, measuring)

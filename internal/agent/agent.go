@@ -65,11 +65,12 @@ type container struct {
 	group meter.Group
 	stop  context.CancelFunc
 
-	mu       sync.Mutex
-	current  meter.Status // the measurement under way, or the last one
-	result   meter.Status // the last one that finished
-	evicted  uint64       // totals of the measurements before the current one
-	returned uint64
+	mu        sync.Mutex
+	measuring bool
+	current   meter.Status // the measurement under way, or the last one
+	result    meter.Status // the last one that finished
+	evicted   uint64       // totals of the measurements before the current one
+	returned  uint64
 }
 
 // Sync starts to track the targets that are new and stops tracking all others. Tracking ends with ctx.
@@ -116,7 +117,7 @@ func (a *Agent) track(ctx context.Context, c *container, log *slog.Logger) {
 				"evicted", status.Evicted, "returned", status.Returned, "rounds", status.Rounds)
 		case errors.Is(err, errBusy):
 			pause = a.cfg.Meter.Horizon
-			log.Info("measurement stopped", "reason", err)
+			log.Info("measurement stopped", "reason", err, "evicted", status.Evicted, "returned", status.Returned)
 		case ctx.Err() == nil:
 			log.Warn("measurement failed", "error", err)
 		}
@@ -145,12 +146,14 @@ func (a *Agent) measure(ctx context.Context, c *container) (meter.Status, error)
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	c.begin()
-	return meter.Run(ctx, c.group, a.cfg.Meter, a.cfg.Tick, func(_ cgroup.Sample, s meter.Status) {
+	status, err := meter.Run(ctx, c.group, a.cfg.Meter, a.cfg.Tick, func(_ cgroup.Sample, s meter.Status) {
 		c.update(s)
 		if a.pressure() > a.cfg.MaxPressure {
 			cancel(errBusy)
 		}
 	})
+	c.end(status)
+	return status, err
 }
 
 func (c *container) begin() {
@@ -158,13 +161,20 @@ func (c *container) begin() {
 	defer c.mu.Unlock()
 	c.evicted += c.current.Evicted
 	c.returned += c.current.Returned
-	c.current = meter.Status{}
+	c.current, c.measuring = meter.Status{}, true
 }
 
 func (c *container) update(s meter.Status) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.current = s
+}
+
+// end notes how a measurement ended. One that was stopped has a cost but no result.
+func (c *container) end(s meter.Status) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.current, c.measuring = s, false
 	if s.Phase.Done() {
 		c.result = s
 	}

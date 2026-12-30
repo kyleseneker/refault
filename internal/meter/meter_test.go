@@ -326,17 +326,22 @@ func TestRun(t *testing.T) {
 	tests := []struct {
 		name       string
 		group      group
-		stop       bool // after the first sample
+		cold       int           // MiB beside the 100 that are in use
+		stop       time.Duration // how long after the start it is stopped; never when zero
 		noProgress bool
 		want       Phase
 		err        error
 	}{
-		{name: "to the end", want: Settled},
+		{name: "to the end", cold: 200, want: Settled},
 		{name: "without progress", noProgress: true, want: Settled},
 		{name: "cgroup is gone", group: group{readErr: errRead}, want: Baseline, err: errRead},
 		{name: "cgroup goes away", group: group{goneErr: errRead}, want: Evict, err: errRead},
 		{name: "reclaim is refused", group: group{reclaimErr: errReclaim}, want: Evict, err: errReclaim},
-		{name: "stopped", stop: true, want: Baseline, err: errStop},
+		{name: "stopped before the first eviction", stop: 30 * s, want: Baseline, err: errStop},
+		{name: "stopped at a sample that asks for a reclaim", cold: 200, stop: 64 * s, want: Evict, err: errStop},
+		{name: "stopped between two samples", cold: 200, stop: 65 * s, want: Evict, err: errStop},
+		{name: "stopped while hot data comes back", stop: 65 * s, want: Evict, err: errStop},
+		{name: "stopped in a later round", cold: 200, stop: 185 * s, want: Watch, err: errStop},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -344,13 +349,23 @@ func TestRun(t *testing.T) {
 				ctx, cancel := context.WithCancelCause(t.Context())
 				defer cancel(nil)
 				g := tt.group
-				g.sim = newSim(map[time.Duration]int{s: 100, 0: 200})
+				g.sim = newSim(map[time.Duration]int{s: 100, 0: tt.cold})
 				g.now = time.Now()
-				steps := 0
+				began, steps, atStop := g.now, 0, uint64(0)
+				stop := func() {
+					atStop = g.count.Evicted
+					cancel(errStop)
+				}
 				progress := func(cgroup.Sample, Status) {
-					if steps++; tt.stop {
-						cancel(errStop)
+					if steps++; tt.stop > 0 && time.Since(began) == tt.stop {
+						stop()
 					}
+				}
+				if tt.stop%(2*s) != 0 {
+					time.AfterFunc(tt.stop, func() {
+						synctest.Wait()
+						stop()
+					})
 				}
 				if tt.noProgress {
 					progress = nil
@@ -361,6 +376,13 @@ func TestRun(t *testing.T) {
 				}
 				if (steps == 0) != (tt.noProgress || tt.group.readErr != nil) {
 					t.Errorf("%d progress reports", steps)
+				}
+				if tt.stop > 0 && g.count.Evicted != atStop {
+					t.Errorf("evicted %d MiB after the stop", (g.count.Evicted-atStop)/mib)
+				}
+				if (tt.err == nil || tt.stop > 0) && (got.Evicted != g.count.Evicted || got.Returned != g.count.Refaulted) {
+					t.Errorf("evicted %d MiB and returned %d, but reports %d and %d", g.count.Evicted/mib, g.count.Refaulted/mib,
+						got.Evicted/mib, got.Returned/mib)
 				}
 			})
 		})
