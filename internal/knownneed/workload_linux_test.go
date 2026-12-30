@@ -312,12 +312,11 @@ func TestMeasuredNeed(t *testing.T) {
 		limit  int       // MiB; none when zero
 		later  bool      // the limit begins in the second round
 		want   meter.Phase
-		lo, hi int    // MiB of cache
-		slack  bool   // part of the result may be untested
-		either bool   // may also end unsettled, which leaves the need high and reports no slack
-		alone  bool   // too large to run beside others
-		reads  int    // most reads per second that the disk does for it; as many as it can when zero
-		gap    string // why the meter may get this wrong, for now, as a figure or as a limit
+		lo, hi int  // MiB of cache
+		slack  bool // part of the result may be untested
+		either bool // may also end unsettled, which leaves the need high and reports no slack
+		alone  bool // too large to run beside others
+		reads  int  // most reads per second that the disk does for it; as many as it can when zero
 	}{
 		{name: "read", want: meter.Settled, lo: 95, hi: 120},
 		{name: "read twice", change: func(w *Workload) { w.ReadTwice = true }, want: meter.Settled, lo: 95, hi: 120},
@@ -338,8 +337,9 @@ func TestMeasuredNeed(t *testing.T) {
 		{name: "two processes", change: func(w *Workload) { *w = Workload{Heap: 25, Hot: 25, Warm: 25, Cold: 100} },
 			beside: &Workload{Heap: 25, Hot: 25, Warm: 25, Cold: 100, HotMapped: true, ColdMapped: true}, want: meter.Settled, lo: 95, hi: 120},
 		{name: "shared memory", change: func(w *Workload) { w.Shared = 100 }, want: meter.Settled, lo: 95, hi: 120},
-		{name: "file in memory, cold mmap", change: func(w *Workload) { w.ColdMapped, w.InMemory = true, 200 }, want: meter.Settled, lo: 95, hi: 120,
-			gap: "the kernel does not say how much shared memory is mapped, so mapped files may go unseen and untested"},
+		{name: "file in memory, cold mmap", change: func(w *Workload) { w.ColdMapped, w.InMemory = true, 200 }, want: meter.Settled, lo: 95, hi: 120},
+		// It must not pass for mapped files, which would be out of reach here and so count as slack.
+		{name: "much shared memory, no burst", change: func(w *Workload) { w.Shared = 300 }, burst: 1, want: meter.Settled, lo: 95, hi: 120},
 		{name: "stream read back", change: func(w *Workload) { w.Stream, w.ReadBack = 4, true }, want: meter.Settled, lo: 95, hi: 145, slack: true},
 		{name: "bursts", change: func(w *Workload) { w.Stream, w.StreamPeriod = 30, 3*config().Horizon }, want: meter.Settled, either: true,
 			lo: 120, hi: 170, slack: true},
@@ -436,9 +436,6 @@ func TestMeasuredNeed(t *testing.T) {
 					least = after.Fixed() + uint64(uses)*mib
 				}
 				wrong = append(wrong, checkLimits(t, g, dir, need, least, max(cfg.Horizon, w.StreamPeriod))...)
-			}
-			if tt.gap != "" && len(wrong) > 0 {
-				t.Skipf("known gap, %s: %s", tt.gap, strings.Join(wrong, "; "))
 			}
 			for _, w := range wrong {
 				t.Error(w)

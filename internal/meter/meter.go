@@ -447,6 +447,8 @@ type Group interface {
 	Reclaim(bytes uint64) error
 	// Poll makes the stall times of later samples more accurate the more often it is called.
 	Poll()
+	// Survey makes later samples tell mapped files from shared memory. It may take seconds.
+	Survey()
 }
 
 // pollEvery is how often Run polls. Each time takes a tenth of a millisecond.
@@ -465,6 +467,10 @@ func Run(ctx context.Context, g Group, cfg Config, tick time.Duration, progress 
 	defer t.Stop()
 	defer poll.Stop()
 	for {
+		// When a wait ends, how much is mapped decides what comes next.
+		if m.status.Phase != Evict && time.Since(m.mark.Time) >= cfg.Horizon {
+			g.Survey()
+		}
 		s, err := g.Read()
 		if err != nil {
 			return m.Stop(), err

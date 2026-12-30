@@ -49,7 +49,9 @@ type sim struct {
 	file     int                   // chunks of a temporary file that is there for 10 s of every 30, from the 15th on
 	slab     uint64                // reclaimable kernel caches, which nothing evicts here
 	waiting  float64               // share of the time that another task waits for the disk anyway
-	count    cgroup.Sample         // the counters
+	veiled   bool                  // what is mapped does not show before a survey
+	surveys  int
+	count    cgroup.Sample // the counters
 }
 
 func oldest(a, b *chunk) int { return a.used.Compare(b.used) }
@@ -143,7 +145,7 @@ func (k *sim) sample() cgroup.Sample {
 	}
 	for _, c := range k.resident() {
 		now.File += mib
-		if c.mapped {
+		if c.mapped && (!k.veiled || k.surveys > 0) {
 			now.Mapped += mib
 		}
 	}
@@ -437,12 +439,15 @@ func (g group) Reclaim(n uint64) error {
 	return g.reclaimErr
 }
 
+func (g group) Survey() { g.surveys++ }
+
 func TestRun(t *testing.T) {
 	errRead, errReclaim, errStop := errors.New("read"), errors.New("reclaim"), errors.New("stop")
 	tests := []struct {
 		name       string
 		group      group
 		cold       int           // MiB beside the 100 that are in use
+		veiled     bool          // the cold data is mapped, comes last, and shows only in a survey
 		stop       time.Duration // how long after the start it is stopped; never when zero
 		noProgress bool
 		horizon    time.Duration // a minute when zero
@@ -455,6 +460,7 @@ func TestRun(t *testing.T) {
 		{name: "with more samples", cold: 200, tick: s / 2, every: s / 2, want: Settled},
 		{name: "with a short horizon", cold: 200, horizon: 15 * s, every: s / 2, want: Settled},
 		{name: "with an absurd horizon", horizon: 10, every: s / 1000, want: Settled},
+		{name: "to the end, with data that only a survey shows", cold: 200, veiled: true, want: Settled},
 		{name: "without progress", noProgress: true, want: Settled},
 		{name: "cgroup is gone", group: group{readErr: errRead}, want: Baseline, err: errRead},
 		{name: "cgroup goes away", group: group{goneErr: errRead}, want: Evict, err: errRead},
@@ -473,6 +479,12 @@ func TestRun(t *testing.T) {
 				g := tt.group
 				g.sim, g.polls = newSim(map[time.Duration]int{s: 100, 0: tt.cold}), new(int)
 				g.now = time.Now()
+				if tt.veiled {
+					g.veiled, g.victim = true, mappedLast
+					for _, c := range g.chunks {
+						c.mapped = c.period == 0
+					}
+				}
 				began, steps, atStop := g.now, 0, uint64(0)
 				stop := func() {
 					atStop = g.count.Evicted
@@ -505,6 +517,12 @@ func TestRun(t *testing.T) {
 				}
 				if least := int(time.Since(began)/pollEvery) * 9 / 10; *g.polls < least {
 					t.Errorf("polled %d times, want at least %d", *g.polls, least)
+				}
+				if tt.want == Settled && got.Cache > 120*mib {
+					t.Errorf("cache = %d MiB, of which 100 are in use", got.Cache/mib)
+				}
+				if most := got.Rounds + 2; g.surveys > most { // at the start, before the first round and after each
+					t.Errorf("%d surveys, want at most %d", g.surveys, most)
 				}
 				if (steps == 0) != (tt.noProgress || tt.group.readErr != nil) {
 					t.Errorf("%d progress reports", steps)

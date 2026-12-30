@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -28,7 +29,7 @@ type Sample struct {
 	Current         uint64
 	File            uint64 // page cache, including shared memory
 	Shmem           uint64
-	Mapped          uint64 // file pages that some process has mapped, without shared memory
+	Mapped          uint64 // file pages that some process has mapped, without shared memory; Survey makes it exact
 	InactiveFile    uint64
 	SlabReclaimable uint64
 	Evicted         uint64 // pages reclaimed from the cgroup
@@ -57,6 +58,8 @@ type Group struct {
 	blind    bool        // go on without pressure accounting
 	canSwap  bool
 	request  func(string) error // writes to memory.reclaim
+	proc     string             // where procfs is mounted
+	unmapped atomic.Uint64      // bytes of shared memory that no process had mapped at the last survey
 }
 
 // Open checks that dir is a cgroup whose memory can be read and reclaimed. It also has to have pressure accounting, unless
@@ -72,7 +75,9 @@ func Open(dir string, blind bool) (*Group, error) {
 	if _, err := os.Stat(filepath.Join(dir, "memory.reclaim")); err != nil {
 		return nil, fmt.Errorf("no memory.reclaim (needs Linux 5.19): %w", err)
 	}
-	g := &Group{dir: dir, opened: opened, fileOnly: true, canSwap: canSwap(dir, "/proc/meminfo"), blind: blind}
+	g := &Group{
+		dir: dir, opened: opened, fileOnly: true, canSwap: canSwap(dir, "/proc/meminfo"), blind: blind, proc: "/proc",
+	}
 	if _, err := g.stall("memory.pressure"); err != nil {
 		return nil, err
 	}
@@ -110,7 +115,7 @@ func (g *Group) Read() (Sample, error) {
 	page := uint64(os.Getpagesize())
 	s.File = stat["file"]
 	s.Shmem = stat["shmem"]
-	s.Mapped = sub(stat["file_mapped"], s.Shmem)
+	s.Mapped = sub(stat["file_mapped"], sub(s.Shmem, g.unmapped.Load()))
 	s.InactiveFile = stat["inactive_file"]
 	s.SlabReclaimable = stat["slab_reclaimable"]
 	s.Evicted = stat["pgsteal"] * page
@@ -134,6 +139,21 @@ func (g *Group) same() error {
 		return ErrReplaced
 	}
 	return err
+}
+
+// minShmem is how much shared memory, mapped or not, makes no difference.
+const minShmem = 4 << 20
+
+// Survey finds out how much of the shared memory is mapped, for the samples from now on. It reads about every page of the
+// machine, so it is slow, and does so only for a cgroup with shared memory and mapped files. Before the first survey, and
+// where the kernel does not let it look, all shared memory counts as mapped. Mapped files may then seem to be fewer. That
+// another cgroup was there instead shows in the next Read.
+func (g *Group) Survey() {
+	unmapped := uint64(0)
+	if stat, err := readKeyed(filepath.Join(g.dir, "memory.stat")); err == nil && min(stat["shmem"], stat["file_mapped"]) >= minShmem {
+		unmapped, _ = unmappedShmem(g.dir, g.proc)
+	}
+	g.unmapped.Store(unmapped)
 }
 
 // stall returns the total time in which some task of the cgroup waited, by the pressure file of that name.

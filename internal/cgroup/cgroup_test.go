@@ -2,6 +2,7 @@ package cgroup
 
 import (
 	"errors"
+	"fmt"
 	"maps"
 	"math"
 	"os"
@@ -214,6 +215,44 @@ func TestPoll(t *testing.T) {
 			(&Group{dir: dir}).Poll()
 			if err := <-opened; err != nil {
 				t.Error(err)
+			}
+		})
+	}
+}
+
+func TestSurvey(t *testing.T) {
+	const inPages = 8 << 20
+	sizes := func(shmem, mapped int) map[string]string {
+		return map[string]string{"memory.stat": fmt.Sprintf("file 90000000\nshmem %d\nfile_mapped %d\n", shmem, mapped)}
+	}
+	tests := []struct {
+		name    string
+		changed map[string]string
+		missing []string // of the lists of pages
+		gone    bool     // the cgroup is, at the time of the survey
+		want    uint64   // mapped files afterwards
+	}{
+		{name: "some of the shared memory is mapped", changed: sizes(20<<20, 40<<20), want: 28 << 20},
+		{name: "none is, and less than that is mapped", changed: sizes(inPages, 5<<20), want: 5 << 20},
+		{name: "less shared memory than a moment ago", changed: sizes(6<<20, 40<<20), want: 40 << 20},
+		{name: "little shared memory", changed: sizes(1<<20, 40<<20), want: 39 << 20},
+		{name: "little is mapped", changed: sizes(20<<20, 1<<20)},
+		{name: "the kernel does not let it look", changed: sizes(20<<20, 40<<20), missing: []string{"kpageflags"}, want: 20 << 20},
+		{name: "the cgroup is gone for a moment", changed: sizes(20<<20, 40<<20), gone: true, want: 20 << 20},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := fake(t, tt.changed, nil)
+			proc := fakePages(t, dir, inPages/os.Getpagesize(), []testPage{{".", unmapped}, {".", mapped}}, tt.missing...)
+			g := &Group{dir: dir, opened: identity(t, dir), proc: proc}
+			g.unmapped.Store(1) // of a survey before
+			if tt.gone {
+				g.dir = filepath.Join(dir, "gone")
+			}
+			g.Survey()
+			g.dir = dir
+			if s, err := g.Read(); s.Mapped != tt.want || err != nil {
+				t.Errorf("mapped = %d, %v, want %d", s.Mapped, err, tt.want)
 			}
 		})
 	}

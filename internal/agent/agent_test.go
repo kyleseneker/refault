@@ -38,6 +38,8 @@ func (g *group) Read() (cgroup.Sample, error) {
 
 func (g *group) Poll() {}
 
+func (g *group) Survey() {}
+
 func (g *group) Reclaim(n uint64) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
