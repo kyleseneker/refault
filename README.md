@@ -88,7 +88,11 @@ Heap changes between measurements, so size from the highest value over time:
 
 ```promql
 max_over_time(refault_container_need_bytes[7d]) * 1.15
+  unless on (namespace, pod, container) refault_container_result{result="constrained"}
 ```
+
+This leaves out a container that was short of memory when last measured. Its need is above what it uses, but by how much
+is not known until its limit is raised. `unsettled` figures do count, and can make the result too high.
 
 All metrics are per `namespace`, `pod` and `container`, and `/metrics` describes the rest. The pods carry the
 `prometheus.io/scrape` annotations. With the Prometheus Operator, point a PodMonitor at the port `metrics`.
