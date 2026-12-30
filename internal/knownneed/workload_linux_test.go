@@ -311,7 +311,13 @@ func reread(t *testing.T, g *cgroup.Group, dir string, limit uint64) float64 {
 
 func setLimit(t *testing.T, dir string, bytes uint64) {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(dir, "memory.max"), []byte(strconv.FormatUint(bytes, 10)), 0); err != nil {
+	// The os package opens it with O_NONBLOCK. Since Linux 6.16 such a limit does not take effect until the next allocation.
+	fd, err := syscall.Open(filepath.Join(dir, "memory.max"), syscall.O_WRONLY|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = syscall.Close(fd) }()
+	if _, err := syscall.Write(fd, []byte(strconv.FormatUint(bytes, 10))); err != nil {
 		t.Fatal(err)
 	}
 }
