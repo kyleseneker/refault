@@ -81,13 +81,22 @@ type container struct {
 	returned  uint64
 }
 
-// Sync starts to track the targets that are new and stops tracking all others. Tracking ends with ctx.
+// Sync starts to track the targets that are new and stops tracking all that are not named. One whose cgroup was replaced
+// counts as new. Tracking ends with ctx.
 func (a *Agent) Sync(ctx context.Context, targets []Target) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	wanted := make(map[string]bool, len(targets))
 	for _, t := range targets {
 		wanted[t.ID] = true
+	}
+	for id, c := range a.containers {
+		if !wanted[id] || c.replaced() {
+			c.stop()
+			delete(a.containers, id)
+		}
+	}
+	for _, t := range targets {
 		if a.containers[t.ID] != nil {
 			continue
 		}
@@ -101,12 +110,6 @@ func (a *Agent) Sync(ctx context.Context, targets []Target) {
 		c := &container{Target: t, group: g, stop: stop}
 		a.containers[t.ID] = c
 		a.running.Go(func() { a.track(ctx, c, log) })
-	}
-	for id, c := range a.containers {
-		if !wanted[id] {
-			c.stop()
-			delete(a.containers, id)
-		}
 	}
 }
 
@@ -162,6 +165,12 @@ func (a *Agent) measure(ctx context.Context, c *container) (meter.Status, error)
 	})
 	c.end(status)
 	return status, err
+}
+
+// replaced reports whether another cgroup has taken the place of the one that c was tracked with.
+func (c *container) replaced() bool {
+	_, err := c.group.Read()
+	return errors.Is(err, cgroup.ErrReplaced)
 }
 
 func (c *container) begin() {

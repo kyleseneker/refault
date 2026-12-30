@@ -46,6 +46,16 @@ func fake(t *testing.T, changed map[string]string, missing []string, dirs ...str
 	return dir
 }
 
+// identity returns what tells dir from another directory.
+func identity(t *testing.T, dir string) os.FileInfo {
+	t.Helper()
+	info, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info
+}
+
 func TestSample(t *testing.T) {
 	tests := []struct {
 		name                     string
@@ -90,6 +100,9 @@ func TestOpen(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			checkErr(t, func() error { _, err := Open(fake(t, nil, tt.missing), tt.blind); return err }(), tt.err)
 		})
+	}
+	if _, err := Open(filepath.Join(t.TempDir(), "gone"), false); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("no directory: error = %v", err)
 	}
 }
 
@@ -163,7 +176,8 @@ func TestRead(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			g := &Group{dir: fake(t, tt.changed, tt.missing, tt.dirs...), blind: tt.blind}
+			dir := fake(t, tt.changed, tt.missing, tt.dirs...)
+			g := &Group{dir: dir, opened: identity(t, dir), blind: tt.blind}
 			got, err := g.Read()
 			checkErr(t, err, tt.err)
 			if got.Time = (time.Time{}); err == nil && got != tt.want {
@@ -223,9 +237,63 @@ func TestWrite(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := fake(t, nil, nil, tt.dirs...)
-			checkErr(t, (&Group{dir: dir}).write("4096"), tt.err)
+			checkErr(t, (&Group{dir: dir, opened: identity(t, dir)}).write("4096"), tt.err)
 			if b, _ := os.ReadFile(filepath.Join(dir, "memory.reclaim")); string(b) != tt.want {
 				t.Errorf("wrote %q, want %q", b, tt.want)
+			}
+		})
+	}
+}
+
+func TestReplaced(t *testing.T) {
+	tests := []struct {
+		name     string
+		replace  bool
+		during   bool // once the first file of a sample is open, and not before the sample
+		err      error
+		received string // by the cgroup that is at the path in the end
+	}{
+		{name: "same cgroup", received: "4096 swappiness=0"},
+		{name: "replaced before a sample", replace: true, err: ErrReplaced},
+		{name: "replaced during a sample", replace: true, during: true, err: ErrReplaced},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir, next := fake(t, nil, nil), fake(t, nil, nil)
+			g, err := Open(dir, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			replace := func() {
+				if err := errors.Join(os.RemoveAll(dir), os.Rename(next, dir)); err != nil {
+					t.Error(err)
+				}
+			}
+			switch {
+			case tt.during:
+				first := filepath.Join(dir, "memory.current")
+				if err := errors.Join(os.Remove(first), syscall.Mkfifo(first, 0o600)); err != nil {
+					t.Fatal(err)
+				}
+				go func() {
+					w, err := os.OpenFile(first, os.O_WRONLY, 0) // returns once the sample has opened it too
+					replace()
+					_, writeErr := w.WriteString("1000000\n")
+					if err := errors.Join(err, writeErr, w.Close()); err != nil {
+						t.Error(err)
+					}
+				}()
+			case tt.replace:
+				replace()
+			}
+			if _, err := g.Read(); !errors.Is(err, tt.err) {
+				t.Errorf("read: error = %v, want %v", err, tt.err)
+			}
+			if err := g.Reclaim(4096); !errors.Is(err, tt.err) {
+				t.Errorf("reclaim: error = %v, want %v", err, tt.err)
+			}
+			if b, _ := os.ReadFile(filepath.Join(dir, "memory.reclaim")); string(b) != tt.received {
+				t.Errorf("reclaimed %q, want %q", b, tt.received)
 			}
 		})
 	}

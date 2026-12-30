@@ -110,6 +110,49 @@ func TestSync(t *testing.T) {
 	}
 }
 
+func TestSyncReplaced(t *testing.T) {
+	tests := []struct {
+		name  string
+		after time.Duration // since the first measurement began
+		err   error         // of the old cgroup from then on
+		want  bool          // whether the agent moves on to the new one
+	}{
+		{name: "during a measurement", after: 90 * time.Second, err: cgroup.ErrReplaced, want: true},
+		{name: "between measurements", after: 30 * time.Minute, err: cgroup.ErrReplaced, want: true},
+		{name: "another error", after: 90 * time.Second, err: errors.New("no such file")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				before, now, other := &group{cache: 100 * mib}, &group{cache: 200 * mib}, &group{cache: 100 * mib}
+				groups := map[string]*group{"a": before, "b": other}
+				a, log := newAgent(groups)
+				ctx, stop := context.WithCancel(t.Context())
+				a.Sync(ctx, []Target{target("a"), target("b")})
+				time.Sleep(tt.after)
+				before.mu.Lock()
+				before.err = tt.err
+				before.mu.Unlock()
+				groups["a"] = now
+				time.Sleep(30 * time.Second)
+				a.Sync(ctx, []Target{target("a"), target("b")})
+				time.Sleep(30 * time.Minute)
+				if got := a.containers["a"].group == now; got != tt.want {
+					t.Errorf("measures the new cgroup: %t, want %t", got, tt.want)
+				}
+				stop()
+				a.Wait()
+				if got := a.containers["a"].result.Phase.Done(); got != tt.want {
+					t.Errorf("has a result for the new cgroup: %t, want %t; log = %s", got, tt.want, log)
+				}
+				if a.containers["b"].group != other || !a.containers["b"].result.Phase.Done() {
+					t.Errorf("no result for the other container; log = %s", log)
+				}
+			})
+		})
+	}
+}
+
 func TestTrack(t *testing.T) {
 	tests := []struct {
 		name     string
