@@ -24,7 +24,7 @@ need the same 100 MiB of page cache on top of their heap (Linux 6.15, sizes in M
 With refault's figure plus 10% as its memory limit, each of the first ten read next to nothing back. At 20% below their
 true need, each re-read more than 5 MiB/s. True need is heap, hot data and about 4 MiB for the process itself. Slack is
 what refault could not test: the need may be lower by up to that. It varies from run to run. `make test-kernel` repeats
-the measurement on your kernel in about three minutes. On x86 with Linux 7.0 the needs were within 2 MiB of these,
+the measurement on your kernel in about four minutes. On x86 with Linux 7.0 the needs were within 2 MiB of these,
 except 227 to 251 for the random reads, 168 to 180 for the stream, 165 to 171 for the log and 176 to 212 for the bursts.
 The 227 was too low. It came from a run on a slow disk, in which the test had turned off refault's limit on stalls.
 
@@ -155,6 +155,10 @@ for heap to be swapped out.
   157 in one. The last counts a burst that the kernel had not evicted yet along with the next one. Six of the twelve
   ended `unsettled`. Bursts that are further apart than a measurement takes, some ten minutes with the default horizon,
   can be missing from the need.
+- With the multi-generational LRU, the default `-burst` is small for a container with much hot data. One that reads 500
+  MiB of hot files and maps 750 of cold ones came out at 1,306, with 750 of it as slack, where 554 is right. With
+  `-burst 1073741824` (1 GiB) it came out at 556 without slack in two runs of two, and read back 1,500 MiB instead of
+  250. With the classic LRU it came out at 556 with the default. This was measured with a horizon of 2.5 seconds.
 - Files in memory, as in a memory-backed volume, can hide cold mapped files. The kernel does not say how much of a
   container's shared memory is mapped, and refault takes all of it to be. With a 200 MiB file in memory, a container
   that maps 200 MiB of cold files came out 200 too high with the multi-generational LRU, in eight of eight runs on Linux
