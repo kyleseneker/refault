@@ -26,7 +26,7 @@ true need, each re-read more than 5 MiB/s. True need is heap, hot data and about
 what refault could not test: the need may be lower by up to that. It varies from run to run. `make test-kernel` repeats
 the measurement on your kernel in about three minutes. On x86 with Linux 7.0 the needs were within 2 MiB of these,
 except 227 to 251 for the random reads, 168 to 180 for the stream, 165 to 171 for the log and 176 to 212 for the bursts.
-The 227 was too low: with 10% on top, that pod waited for memory or the disk half of the time.
+The 227 was too low. It came from a run on a slow disk, in which the test had turned off refault's limit on stalls.
 
 Real applications, each under a steady load, with the smallest memory limit that did not slow it down:
 
@@ -148,8 +148,13 @@ for heap to be swapped out.
   6.15 and in two of nine on 7.0, with no slack to show for it. With the classic LRU it was right in eight of eight.
 - New data hides data that is used only every few minutes. With 400 MiB in use, most of it every three minutes, the need
   came out at 435 with 1 MiB/s of new data and at 587 with 4.
-- When other jobs keep the disk so busy that the container always waits, a measurement takes longer or ends `unsettled`,
-  with a figure that is too high.
+- When other jobs start to keep the disk so busy that the container always waits, a measurement takes longer or ends
+  `unsettled`, with a figure that is too high.
+- When a container waits for the disk most of the time even before it is measured, the figure can be far too low. If one
+  of its tasks always waits, refault does not see that evicting makes the others wait too, and takes data that is slow
+  to come back for cold. On a disk limited to 250 reads per second, a container that uses 100 MiB of files came out at
+  49 to 95 of cache in five runs, all `settled`. Without that limit it came out at 97 and 98. This was measured with a
+  horizon of 2.5 seconds.
 - Page cache is charged to the first container that reads a file. A shared file counts for that one only.
 - On a node with swap, a kernel before 6.11 cannot be told to spare the heap, and refault refuses to measure.
 
