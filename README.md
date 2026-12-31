@@ -28,18 +28,20 @@ Under a steady load, refault's figure plus 15% also worked as the memory limit o
 The nodes need Linux 5.19 with cgroup v2 and pressure accounting, and Linux 6.11 if they have swap. Some distributions,
 such as CentOS Stream 9 and 10, have pressure accounting off unless the kernel boots with `psi=1`.
 
-There is no release yet, so build the image and push it to a registry of yours:
+```console
+$ helm install refault oci://ghcr.io/kyleseneker/charts/refault --namespace refault --create-namespace
+```
+
+Or without Helm:
 
 ```console
-$ make image IMAGE=registry.example.com/refault:dev PLATFORM=linux/amd64
-$ docker push registry.example.com/refault:dev
-$ helm install refault charts/refault --namespace refault --create-namespace \
-    --set image.repository=registry.example.com/refault --set image.tag=dev
+$ kubectl apply -f https://github.com/kyleseneker/refault/releases/latest/download/refault.yaml
 ```
 
 The agent mounts the node's cgroup hierarchy. If your cluster enforces
 [Pod Security Standards](https://kubernetes.io/docs/concepts/security/pod-security-standards/), only the `privileged`
-level allows that, so label the namespace `refault` with `pod-security.kubernetes.io/enforce=privileged`.
+level allows that, so label the namespace `refault` with `pod-security.kubernetes.io/enforce=privileged`. The plain
+manifest does so itself.
 
 [values.yaml](charts/refault/values.yaml) lists the settings. The agent runs on every node, as root but without
 capabilities, and writes only to `memory.reclaim`. [SECURITY.md](SECURITY.md) says what it may do.
@@ -78,8 +80,8 @@ agent instead, and the container is in `exported_container`, Prometheus needs `h
 Without Kubernetes, as root on the machine:
 
 ```console
-$ make build
-$ sudo bin/refault measure /sys/fs/cgroup/system.slice/postgresql.service
+$ curl -fsSL https://github.com/kyleseneker/refault/releases/latest/download/refault_linux_amd64.tar.gz | tar -xz refault
+$ sudo ./refault measure /sys/fs/cgroup/system.slice/postgresql.service
 ```
 
 It takes 2 to 40 minutes. `-horizon 10s` is faster and counts anything unused for 10 seconds, instead of a minute, as
