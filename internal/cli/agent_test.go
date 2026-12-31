@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -143,19 +144,27 @@ func TestServe(t *testing.T) {
 		t.Fatal(err)
 	}
 	up := prometheus.NewGauge(prometheus.GaugeOpts{Name: "test_up"})
-	s := serve(l, up)
+	var ready atomic.Bool
+	s := serve(l, up, ready.Load)
 	defer func() { _ = s.Close() }()
 	tests := []struct {
-		path string
-		code int
-		want string
+		name  string
+		path  string
+		ready bool
+		code  int
+		want  string
 	}{
-		{path: "/metrics", code: http.StatusOK, want: "test_up 0"},
-		{path: "/healthz", code: http.StatusOK},
-		{path: "/", code: http.StatusNotFound},
+		{name: "metrics", path: "/metrics", code: http.StatusOK, want: "test_up 0"},
+		{name: "version", path: "/metrics", code: http.StatusOK, want: `refault_build_info{`},
+		{name: "cost of the agent", path: "/metrics", code: http.StatusOK, want: "go_goroutines"},
+		{name: "alive", path: "/healthz", code: http.StatusOK},
+		{name: "not ready yet", path: "/readyz", code: http.StatusServiceUnavailable, want: "not known yet"},
+		{name: "ready", path: "/readyz", ready: true, code: http.StatusOK},
+		{name: "nothing else", path: "/", code: http.StatusNotFound},
 	}
 	for _, tt := range tests {
-		t.Run(tt.path, func(t *testing.T) {
+		t.Run(tt.name, func(t *testing.T) {
+			ready.Store(tt.ready)
 			r, err := http.Get("http://" + l.Addr().String() + tt.path)
 			if err != nil {
 				t.Fatal(err)
