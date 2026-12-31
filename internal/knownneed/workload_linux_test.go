@@ -309,6 +309,7 @@ func TestMeasuredNeed(t *testing.T) {
 		beside *Workload // a second process in the same cgroup
 		burst  uint64    // MiB; the default when zero
 		budget float64   // share of the time that a round may stall; that of config when zero
+		settle int       // bounces in a row that settle; those of config when zero
 		limit  int       // MiB; none when zero
 		later  bool      // the limit begins in the second round
 		want   meter.Phase
@@ -342,6 +343,11 @@ func TestMeasuredNeed(t *testing.T) {
 		{name: "two processes, slow disk", alone: true, disk: "rbps=16777216", budget: meter.DefaultConfig().StallBudget,
 			change: func(w *Workload) { *w = Workload{Heap: 25, Hot: 25, Warm: 25, Cold: 100} },
 			beside: &Workload{Heap: 25, Hot: 25, Warm: 25, Cold: 100, HotMapped: true, ColdMapped: true}, want: meter.Settled, lo: 98, hi: 120},
+		// So slow that five horizons bring back most of what a burst evicts, but not all. The rest may not pass for cold. One
+		// round has to do before the burst, because more of them often reach mapped files, and then none is needed.
+		{name: "two processes, very slow disk", alone: true, disk: "rbps=5242880", budget: meter.DefaultConfig().StallBudget, settle: 1,
+			change: func(w *Workload) { *w = Workload{Heap: 25, Hot: 15, Warm: 15} },
+			beside: &Workload{Heap: 25, Hot: 110, Warm: 110, HotMapped: true}, want: meter.Settled, either: true, lo: 240, hi: 260},
 		{name: "shared memory", change: func(w *Workload) { w.Shared = 100 }, want: meter.Settled, lo: 95, hi: 120},
 		{name: "file in memory, cold mmap", change: func(w *Workload) { w.ColdMapped, w.InMemory = true, 200 }, want: meter.Settled, lo: 95, hi: 120},
 		// It must not pass for mapped files, which would be out of reach here and so count as slack.
@@ -382,6 +388,9 @@ func TestMeasuredNeed(t *testing.T) {
 			}
 			if tt.budget > 0 {
 				cfg.StallBudget = tt.budget
+			}
+			if tt.settle > 0 {
+				cfg.Confirm = tt.settle
 			}
 			dir := start(t, ws)
 			if tt.limit > 0 && !tt.later {

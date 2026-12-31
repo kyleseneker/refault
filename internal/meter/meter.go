@@ -163,15 +163,21 @@ func (m *Meter) Step(s cgroup.Sample) uint64 {
 	m.arrive(s)
 	defer func() { m.last = s }()
 
-	switch waited := s.Time.Sub(m.mark.Time) >= m.cfg.Horizon; {
+	switch waited := m.waited(s); {
 	case m.status.Phase == Evict:
 		return m.evict(s)
 	case m.status.Phase == Baseline && waited:
 		m.baseline(s)
-	case m.status.Phase == Watch && waited && !m.returning(s):
+	case m.status.Phase == Watch && waited:
 		m.judge(s)
 	}
 	return 0
+}
+
+// waited reports whether the wait that follows the start or an eviction ends with s.
+func (m *Meter) waited(s cgroup.Sample) bool {
+	since := s.Time.Sub(m.mark.Time)
+	return m.status.Phase != Evict && since >= m.cfg.Horizon && (since >= burstWait*m.cfg.Horizon || !m.returning(s))
 }
 
 // Reclaimed notes what a reclaim has left. By the next step, data in constant use is back as if it had never been gone.
@@ -315,7 +321,7 @@ func (m *Meter) extraStall(a, b cgroup.Sample) float64 {
 // returning reports whether tasks still wait for data that a burst has evicted. A burst can evict more than a slow disk
 // reads in a horizon, and what is not back yet would pass for cold.
 func (m *Meter) returning(s cgroup.Sample) bool {
-	if !m.digging || s.Time.Sub(m.mark.Time) >= burstWait*m.cfg.Horizon {
+	if !m.digging {
 		return false
 	}
 	i := len(m.recent) - 1
@@ -409,17 +415,25 @@ func (m *Meter) progressed(share float64) {
 func (m *Meter) next(s cgroup.Sample) {
 	last := m.status.Rounds >= m.cfg.MaxRounds
 	switch settled := m.bounces >= float64(m.cfg.Confirm) || s.Cache() < minCache; {
+	case !m.overspent && m.returning(s):
+		// The longest wait is over, and what the burst has evicted is still on its way back. Another would do no better.
+		m.unsettled(s)
 	case settled && !last && !m.missed && m.hidden(s) > 0 && front(s) <= m.cfg.Burst:
 		m.dig(s)
 	case settled:
 		m.finish(Settled, s)
 	case last:
-		m.finish(Unsettled, s)
-		// What the rounds that stalls cut short have taken may be in use and only slow to come back.
-		m.status.Cache = max(m.status.Cache, m.uncut, slices.Max(m.held[max(0, len(m.held)-recentRounds):]))
+		m.unsettled(s)
 	default:
 		m.begin(s)
 	}
+}
+
+// unsettled ends a measurement whose last rounds do not agree, or that stalls got in the way of. What those rounds have
+// taken may be in use and only slow to come back, so the need is the most that the cache held of late.
+func (m *Meter) unsettled(s cgroup.Sample) {
+	m.finish(Unsettled, s)
+	m.status.Cache = max(m.status.Cache, m.uncut, slices.Max(m.held[max(0, len(m.held)-recentRounds):]))
 }
 
 func (m *Meter) finish(p Phase, s cgroup.Sample) {
