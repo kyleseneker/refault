@@ -1,0 +1,90 @@
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ include "refault.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "refault.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels: {{- include "refault.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "refault.labels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        {{- if not .Values.podMonitor.enabled }}
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9743"
+        {{- end }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "refault.serviceAccountName" . }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: refault
+          image: {{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - agent
+            - -cgroup-root=/host/cgroup
+            - {{ printf "-selector=%s" .Values.selector | quote }}
+            - -horizon={{ .Values.horizon }}
+            - -every={{ .Values.every }}
+            - -parallel={{ .Values.parallel }}
+            {{- with .Values.extraArgs }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          ports:
+            - name: metrics
+              containerPort: 9743
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+          readinessProbe: # fails if the agent cannot list the pods of its node
+            httpGet:
+              path: /readyz
+              port: metrics
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            runAsUser: 0 # the kernel lets only root write to memory.reclaim
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+            seLinuxOptions:
+              type: container_init_t # may write to cgroups, unlike container_t. No effect on nodes without SELinux
+          volumeMounts:
+            - name: cgroup
+              mountPath: /host/cgroup
+      volumes:
+        - name: cgroup
+          hostPath:
+            path: /sys/fs/cgroup
+            type: Directory

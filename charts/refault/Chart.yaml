@@ -1,0 +1,10 @@
+apiVersion: v2
+name: refault
+description: Measures how much memory a Kubernetes pod really needs
+type: application
+version: 0.0.0 # a release sets both
+appVersion: dev
+kubeVersion: ">=1.25.0-0"
+home: https://github.com/kyleseneker/refault
+sources: [https://github.com/kyleseneker/refault]
+keywords: [memory, rightsizing, cgroup, psi]

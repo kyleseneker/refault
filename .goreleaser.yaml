@@ -2,7 +2,7 @@ version: 2
 
 before:
   hooks:
-    - make manifest IMAGE=ghcr.io/kyleseneker/refault:v{{ .Version }}
+    - make chart VERSION=v{{ .Version }}
 
 builds:
   - main: ./cmd/refault
@@ -26,6 +26,7 @@ dockers_v2:
 checksum:
   extra_files:
     - glob: bin/refault.yaml
+    - glob: bin/refault-*.tgz
 
 changelog:
   use: github
@@ -42,3 +43,4 @@ release:
   draft: true # somebody has to look at it and publish it
   extra_files:
     - glob: bin/refault.yaml
+    - glob: bin/refault-*.tgz

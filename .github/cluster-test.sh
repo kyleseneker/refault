@@ -1,6 +1,6 @@
 #!/bin/sh
-# Starts a k3s cluster on this machine, runs deploy/refault.yaml in it, and checks what the agent reports for pods of
-# known need. The manifest is used as it is, but for a shorter horizon.
+# Starts a k3s cluster on this machine, installs the chart in it, and checks what the agent reports for pods of known
+# need. The chart is used with its defaults, but for the image and a shorter horizon.
 #
 # usage: cluster-test.sh <k3s version> <sha256 of its binary>
 set -eu
@@ -51,7 +51,8 @@ printf 'FROM scratch\nCOPY workload /workload\nENTRYPOINT ["/workload"]\n' | doc
 docker save refault:dev refault-workload:dev | sudo k3s ctr images import -
 
 until kubectl get serviceaccount default >/dev/null 2>&1; do sleep 1; done
-sed 's|-cgroup-root=/host/cgroup|&, -horizon=5s|' deploy/refault.yaml | kubectl apply -f -
+sudo helm --kubeconfig /etc/rancher/k3s/k3s.yaml install refault charts/refault --namespace refault --create-namespace \
+	--wait --timeout 90s --set image.repository=refault,image.tag=dev,horizon=5s
 sizes='"Heap": 50, "Hot": 50, "Warm": 50, "Dir": "/data"'
 {
 	pod read "{$sizes, \"Cold\": 200}" 1Gi
@@ -59,7 +60,7 @@ sizes='"Heap": 50, "Hot": 50, "Warm": 50, "Dir": "/data"'
 	pod file-in-memory "{$sizes, \"Cold\": 200, \"ColdMapped\": true, \"InMemory\": 200}" 1Gi
 	pod constrained "{$sizes}" 110Mi
 } | kubectl apply -f -
-kubectl -n refault rollout status ds/refault --timeout 90s
+kubectl apply --dry-run=server -f bin/refault.yaml # the plain manifest of a release
 kubectl wait --for condition=Ready pod --all --timeout 90s
 
 pid=$(pgrep -f '^/refault agent')

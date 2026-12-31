@@ -11,6 +11,13 @@
   "minimumReleaseAge": "7 days",
   "osvVulnerabilityAlerts": true,
   "postUpdateOptions": ["gomodTidy"],
+  "packageRules": [
+    {
+      "description": "The chart's own image, whose tag comes from the chart's version",
+      "matchPackageNames": ["ghcr.io/kyleseneker/refault"],
+      "enabled": false
+    }
+  ],
   "customManagers": [
     {
       "description": "k3s in the cluster test, with the checksum of its binary",

@@ -46,14 +46,14 @@ disk, PostgreSQL was slower at 1,650.
 
 Early. It has been tested with synthetic workloads on Linux 6.15 (arm64) with the multi-generational LRU and on 7.0
 (x86) with that and with the classic LRU, with the three applications above on 6.15, and on a one-node
-[kind](https://kind.sigs.k8s.io) cluster (Kubernetes 1.37, containerd), where the manifest below ran as it is. There,
-six pods that read, map or hold data, one of them with a file in memory, came out within 2 MiB of the cache they use.
-One with too low a limit was reported as `constrained`. One that uses 150 MiB and streams 4 MiB/s of new data came out
-at 409, with 225 of it as slack. Pods that write in bursts were last tested in a cluster before that was fixed. For what
-can still come out wrong, see [Limits](#limits). On a machine with swap (7.0), measuring a container with 150 MiB of
-unused heap put nothing in swap. CI runs the manifest in a one-node [k3s](https://k3s.io) cluster on 7.0 (x86), where
-AppArmor confines the agent. SELinux was tested only outside a cluster, in a Podman container confined like the agent.
-It has not run in production.
+[kind](https://kind.sigs.k8s.io) cluster (Kubernetes 1.37, containerd), where the agent ran with its default settings.
+There, six pods that read, map or hold data, one of them with a file in memory, came out within 2 MiB of the cache they
+use. One with too low a limit was reported as `constrained`. One that uses 150 MiB and streams 4 MiB/s of new data came
+out at 409, with 225 of it as slack. Pods that write in bursts were last tested in a cluster before that was fixed. For
+what can still come out wrong, see [Limits](#limits). On a machine with swap (7.0), measuring a container with 150 MiB
+of unused heap put nothing in swap. CI installs the chart in a one-node [k3s](https://k3s.io) cluster on 7.0 (x86),
+where AppArmor confines the agent. SELinux was tested only outside a cluster, in a Podman container confined like the
+agent. It has not run in production.
 
 ## Measure one cgroup
 
@@ -74,8 +74,9 @@ for 10 seconds as not needed. `-json` prints bytes for scripts.
 
 ```console
 $ make image IMAGE=registry.example.com/refault:dev PLATFORM=linux/amd64
-$ docker push registry.example.com/refault:dev    # and set this name in deploy/refault.yaml
-$ kubectl apply -f deploy/refault.yaml
+$ docker push registry.example.com/refault:dev
+$ helm install refault charts/refault --namespace refault --create-namespace \
+    --set image.repository=registry.example.com/refault --set image.tag=dev
 $ kubectl label pod my-pod refault/measure=true
 ```
 

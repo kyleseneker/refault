@@ -17,7 +17,7 @@ GOVULNCHECK_VERSION := v1.11.0
 # renovate: datasource=go depName=github.com/rhysd/actionlint
 ACTIONLINT_VERSION := v1.7.12
 
-.PHONY: help build test cover lint lint-files vuln check test-kernel image manifest clean
+.PHONY: help build test cover lint lint-files vuln check test-kernel image chart clean
 
 help: ## Show targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
@@ -36,9 +36,10 @@ lint: ## Run golangci-lint, for Linux too
 	golangci-lint run ./...
 	GOOS=linux golangci-lint run ./...
 
-lint-files: ## Lint the workflows and scripts
+lint-files: ## Lint the workflows, scripts and chart
 	go run github.com/rhysd/actionlint/cmd/actionlint@$(ACTIONLINT_VERSION)
 	shellcheck .github/*.sh
+	helm lint --strict charts/refault --set podMonitor.enabled=true
 
 vuln: ## Look for known vulnerabilities in what refault uses
 	go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
@@ -54,9 +55,11 @@ image: ## Build the container image
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(notdir $(PLATFORM)) go build -trimpath -ldflags "$(LDFLAGS)" -o bin/$(PLATFORM)/refault ./cmd/refault
 	$(CONTAINER) build --platform $(PLATFORM) -t $(IMAGE) -f Dockerfile bin
 
-manifest: ## Write the manifest for IMAGE to bin/refault.yaml
-	@mkdir -p bin
-	sed -e '1s/ Build and push the image first.*//' -e 's|image: refault:dev|image: $(IMAGE)|' deploy/refault.yaml > bin/refault.yaml
+chart: ## Package the Helm chart as VERSION, and render it as a plain manifest
+	mkdir -p bin && rm -f bin/refault-*.tgz
+	helm package charts/refault --version $(VERSION:v%=%) --app-version $(VERSION) --destination bin
+	{ printf 'apiVersion: v1\nkind: Namespace\nmetadata:\n  name: refault\n'; \
+		helm template refault bin/refault-$(VERSION:v%=%).tgz --namespace refault; } > bin/refault.yaml
 
 clean: ## Remove build output
 	rm -rf bin cover.out dist
