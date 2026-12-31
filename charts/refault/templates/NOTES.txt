@@ -2,4 +2,4 @@ refault measures the pods with the label {{ .Values.selector }}. To choose one:
 
   kubectl label pod my-pod {{ .Values.selector }}
 
-The first figures come some ten horizons ({{ .Values.horizon }} each) after a container has started, on port 9743 of the refault pod on its node.
+The first measurement begins five horizons of {{ .Values.horizon }} after a container has started. The figures are at /metrics on port 9743 of the refault pod on its node.

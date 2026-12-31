@@ -1,0 +1,52 @@
+# Limits
+
+- The need covers data used within the horizon. A job that runs once an hour needs more than its measurement says. With
+  its need plus 15% as the limit, Prometheus took over a minute for its start and a burst of queries over older data,
+  not 5 seconds.
+- New data that is written and never read, such as a write-ahead log, counts as needed for one horizon. With the default
+  horizon, a container that uses 150 MiB all the time came out at 353 to 409 when it also wrote 4 MiB/s and at 565 with
+  8. The kernel's counters do not tell such data from data in use, so refault reports it as slack and does not subtract
+  it. Log from before the measurement is not always in the slack.
+- Do not subtract it either. Two such containers that wrote 180 MiB every 45 seconds and 600 every 150 seconds came out
+  at 513 and 753, and ran with limits of 543 and 828. With a limit of 170 the kernel killed both. Bursts more than a
+  horizon apart may also end `unsettled`, as the second one did.
+- A burst counts only if it comes during the measurement. A container that uses 100 MiB of files and writes 30 at once
+  every three horizons, and so needs 130 of cache, came out at 130 to 133 in ten of twelve runs, at 122 in one and at
+  157 in one. The last counts a burst that the kernel had not evicted yet along with the next one. Six of the twelve
+  ended `unsettled`. Bursts that are further apart than a measurement takes, some ten minutes with the default horizon,
+  can be missing from the need.
+- What a container loads while refault first watches it counts as a burst too. The need is then too high by up to that
+  much, reported as slack. The agent avoids most of this by waiting after the start of a container. `refault measure`
+  does not.
+- A burst of less than 4 MiB or a tenth of the cache gets no room and is not reported.
+- A short horizon slows a container down more if its disk is slow. With `-horizon 10s`, one that uses 600 MiB of files
+  on a disk that reads 20 MiB/s waited 4 to 5% of the time with the classic LRU, which is the limit, but 27 to 28% with
+  the multi-generational one, which evicts more than refault asks for.
+- With the multi-generational LRU, the default `-burst` is small for a container with much hot data. One that reads 500
+  MiB of hot files and maps 750 of cold ones came out at 1,306, with 750 of it as slack, where 554 is right. With
+  `-burst 1073741824` (1 GiB) it came out at 556 without slack in two runs of two, and read back 1,500 MiB instead of
+  250. With the classic LRU it came out at 556 with the default. This was measured with a horizon of 2.5 seconds.
+- Shared memory that no process has mapped, such as a file in a memory-backed volume, can hide cold mapped files. A
+  container's own counters do not tell it from mapped shared memory, so refault looks in the kernel's list of all
+  pages. That takes about 5 ms per GiB of the node's memory in each round. A container with a 200 MiB file in memory
+  and 200 MiB of cold mapped files then came out right in fourteen of fourteen runs on Linux 6.15 and in the first run
+  with each LRU on 7.0. If refault cannot read the list, or if the container keeps mapping and unmapping shared memory,
+  such a container comes out 200 too high with the multi-generational LRU, with no slack to show for it.
+- New data hides data that is used only every few minutes. With 400 MiB in use, most of it every three minutes, the need
+  came out at 435 with 1 MiB/s of new data and at 587 with 4.
+- When other jobs start to keep the disk so busy that the container always waits, a measurement takes longer or ends
+  `unsettled`, with a figure that is too high.
+- A container whose tasks wait for the disk most of the time even before it is measured often ends `unsettled`, with a
+  figure that is too high. Above 90% of the time it always does.
+- If that waiting stops during the measurement, the limit on stalls is too generous for the rest of it, and the figure
+  may be too low. In 48 runs on a disk limited to 120 reads per second, none was more than 8% too low.
+- The kernel understates how long tasks wait, more so the more CPUs a machine has. It averages the waiting over the CPUs
+  on which a task ran or waited, so a thread that moves between them shows as less. refault makes it do so 50 times a
+  second, which leaves little time to move. A thread that always waited for the disk and could use 7 CPUs then showed as
+  81 to 98%, instead of 21 to 23%. Some of the waiting is still lost: a thread that waited 20% of the time showed as
+  13%. So the 5% that refault allows can be more for a container with few threads.
+- The kernel's figure for a node short of memory also counts tasks that wait at their own container's limit. The agent
+  ignores it while the node reclaims nothing. On a node whose free memory is full of cache, which the kernel then
+  reclaims all the time, one such container can still keep the agent from measuring the others.
+- Page cache is charged to the first container that reads a file. A shared file counts for that one only.
+- On a node with swap, a kernel before 6.11 cannot be told to spare the heap, and refault refuses to measure.

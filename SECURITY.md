@@ -14,4 +14,5 @@ capabilities, cannot gain privileges, and its root file system is read-only.
 - It can read `/proc/kpagecgroup` and `/proc/kpageflags`, which say for each page of the node which cgroup it belongs to
   and what kind it is, but not what it holds.
 - Its service account can list and watch all pods of the cluster.
-- `/metrics` and `/healthz` are open to whoever reaches the pod. The metrics name the measured pods and their memory.
+- `/metrics`, `/healthz` and `/readyz` are open to whoever reaches the pod. The metrics name the measured pods and their
+  memory.
