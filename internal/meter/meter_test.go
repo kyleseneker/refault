@@ -36,6 +36,7 @@ type sim struct {
 	limit    int                   // most chunks resident at once; zero for no limit
 	limitAt  time.Duration         // when that begins, after the start
 	over     int                   // chunks evicted on top of what is asked for, if anything is
+	greed    float64               // share evicted on top of a request for more than 100 chunks, as in a burst
 	lag      bool                  // evictions show a step late
 	shown    uint64                // the evictions that show then
 	most     int                   // most chunks evicted per request; zero for no limit
@@ -328,6 +329,13 @@ func TestStep(t *testing.T) {
 				k.rate = 1
 			},
 			want: Settled, lo: 155, hi: 155, returned: 200},
+		{name: "hot data that a slow disk does not bring back in time", sizes: map[time.Duration]int{s: 100, 2 * s: 300},
+			setup: func(k *sim, c *Config) {
+				mapped(func(c *chunk) bool { return c.period != s })(k, c)
+				slices.SortStableFunc(k.chunks, func(a, b *chunk) int { return cmp.Compare(a.period, b.period) })
+				k.rate, k.greed = 1, 1
+			},
+			want: Unsettled, lo: 400, hi: 400, returned: 700},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -342,6 +350,9 @@ func TestStep(t *testing.T) {
 				}
 				asked += m.Step(k.sample())
 				if n := int(asked / mib); n > 0 {
+					if k.greed > 0 && n > 100 {
+						n += int(k.greed * float64(n))
+					}
 					k.evict(n + k.over)
 				}
 				m.Reclaimed(k.sample())
