@@ -339,8 +339,9 @@ func TestMeasuredNeed(t *testing.T) {
 		// A burst evicts some 75 MiB at once. With no stall budget, refault does not wait for a disk that is slow to bring it back.
 		{name: "two processes", alone: true, change: func(w *Workload) { *w = Workload{Heap: 25, Hot: 25, Warm: 25, Cold: 100} },
 			beside: &Workload{Heap: 25, Hot: 25, Warm: 25, Cold: 100, HotMapped: true, ColdMapped: true}, want: meter.Settled, lo: 95, hi: 120},
-		// 16 MiB per second. By bytes, because some disks split what is read ahead into reads of 4 KiB, and each would count.
-		{name: "two processes, slow disk", alone: true, disk: "rbps=16777216", budget: meter.DefaultConfig().StallBudget,
+		// 8 MiB per second, too slow to bring back within a horizon what the kernel evicts at once, in a burst or not. By
+		// bytes, because some disks split what is read ahead into reads of 4 KiB, and each would count.
+		{name: "two processes, slow disk", alone: true, disk: "rbps=8388608", budget: meter.DefaultConfig().StallBudget,
 			change: func(w *Workload) { *w = Workload{Heap: 25, Hot: 25, Warm: 25, Cold: 100} },
 			beside: &Workload{Heap: 25, Hot: 25, Warm: 25, Cold: 100, HotMapped: true, ColdMapped: true}, want: meter.Settled, lo: 98, hi: 120},
 		// So slow that five horizons bring back most of what a burst evicts, but not all. The rest may not pass for cold. One

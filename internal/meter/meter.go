@@ -51,8 +51,8 @@ const (
 	// maxStall is the share of time that tasks may wait before the first eviction. Above it, too little time is left in
 	// which a wait that an eviction causes would show, and data that is slow to come back would pass for cold.
 	maxStall = 0.9
-	// burstWait is the most horizons to wait for what a burst has evicted, on a disk that is slow to bring it back.
-	burstWait = 5
+	// longestWait is the most horizons to wait for what a round has evicted, on a disk that is slow to bring it back.
+	longestWait = 5
 	// hiddenShare is the share of the cache that may go untested without casting doubt on the result.
 	hiddenShare = 0.10
 	// readahead is how much file data the kernel usually reads for one major fault.
@@ -175,9 +175,18 @@ func (m *Meter) Step(s cgroup.Sample) uint64 {
 }
 
 // waited reports whether the wait that follows the start or an eviction ends with s.
+//
+// That takes a horizon, but longer while what was evicted is still on its way back from a slow disk, if it would pass for
+// cold otherwise: a burst can evict more than the disk reads in a horizon, and the cache of the round that settles a
+// measurement is the result. To wait in every round would make a measurement beside other jobs on the disk very long.
 func (m *Meter) waited(s cgroup.Sample) bool {
-	since := s.Time.Sub(m.mark.Time)
-	return m.status.Phase != Evict && since >= m.cfg.Horizon && (since >= burstWait*m.cfg.Horizon || !m.returning(s))
+	decides := m.status.Phase == Watch && (m.digging || m.bounces+1 >= float64(m.cfg.Confirm))
+	return m.status.Phase != Evict && s.Time.Sub(m.mark.Time) >= m.cfg.Horizon && (!decides || !m.returning(s) || m.tooLong(s))
+}
+
+// tooLong reports whether the wait for what a round has evicted is over even if that is still on its way back.
+func (m *Meter) tooLong(s cgroup.Sample) bool {
+	return s.Time.Sub(m.mark.Time) >= longestWait*m.cfg.Horizon
 }
 
 // Reclaimed notes what a reclaim has left. By the next step, data in constant use is back as if it had never been gone.
@@ -318,12 +327,8 @@ func (m *Meter) extraStall(a, b cgroup.Sample) float64 {
 	return (stallShare(a, b) - m.stall) / (1 - m.stall)
 }
 
-// returning reports whether tasks still wait for data that a burst has evicted. A burst can evict more than a slow disk
-// reads in a horizon, and what is not back yet would pass for cold.
+// returning reports whether tasks still wait for data that this round has evicted.
 func (m *Meter) returning(s cgroup.Sample) bool {
-	if !m.digging {
-		return false
-	}
 	i := len(m.recent) - 1
 	for s.Time.Sub(m.recent[i].Time) < m.cfg.Horizon/evictPart {
 		i--
@@ -415,8 +420,9 @@ func (m *Meter) progressed(share float64) {
 func (m *Meter) next(s cgroup.Sample) {
 	last := m.status.Rounds >= m.cfg.MaxRounds
 	switch settled := m.bounces >= float64(m.cfg.Confirm) || s.Cache() < minCache; {
-	case !m.overspent && m.returning(s):
-		// The longest wait is over, and what the burst has evicted is still on its way back. Another would do no better.
+	case m.tooLong(s) && m.returning(s) && (!m.digging || !m.overspent):
+		// What this round has evicted is still on its way back, unless it was a burst that stalls have prevented. Another
+		// round would do no better.
 		m.unsettled(s)
 	case settled && !last && !m.missed && m.hidden(s) > 0 && front(s) <= m.cfg.Burst:
 		m.dig(s)

@@ -19,8 +19,11 @@ back. As long as tasks wait for it, refault waits too, for five horizons at most
 back yet after such a burst, so for all that is not mapped the figure from the rounds before stands. If the burst would
 be too large, the untested part is reported as slack.
 
+A round that may be the last waits like that too, burst or not. The kernel can evict more than it is asked for, and the
+cache at the end of the last round is the result.
+
 If tasks still wait after those five horizons, what is missing may be in use and only slow to come back. The measurement
-then ends `unsettled`, with all of the cache from before the burst as needed.
+then ends `unsettled`, with all of the cache from before as needed.
 
 New data, such as a log, refills the cache as refault evicts. A round therefore evicts as much as came in lately on top
 of its share. If that was not enough and the cache did not shrink, the round says nothing: refault does not count it and
