@@ -102,8 +102,9 @@ func (k *sim) evict(n int) {
 
 func (k *sim) advance(d time.Duration) {
 	k.now, k.shown = k.now.Add(d), k.count.Evicted
+	k.count.Often.Over += d
 	if since := k.now.Sub(time.Unix(1000, 0)); since > time.Minute && since < time.Minute+k.busy {
-		k.count.IOStall += time.Duration(cmp.Or(k.busyFor, 1) * float64(d))
+		k.count.Often.IO += time.Duration(cmp.Or(k.busyFor, 1) * float64(d))
 	}
 	for range int(float64(k.inflow)*d.Seconds()) + k.bursts[k.now.Sub(time.Unix(1000, 0))] {
 		k.chunks = append(k.chunks, &chunk{resident: true, used: k.now, loaded: k.now})
@@ -114,9 +115,9 @@ func (k *sim) advance(d time.Duration) {
 			k.chunks = append(k.chunks, &chunk{resident: true, temporary: true, used: k.now, loaded: k.now})
 		}
 	}
-	before := k.count.IOStall
+	before := k.count.Often.IO
 	defer func() { // a wait shows only while the other task does not wait
-		k.count.IOStall = before + time.Duration(k.waiting*float64(d)+(1-k.waiting)*float64(k.count.IOStall-before))
+		k.count.Often.IO = before + time.Duration(k.waiting*float64(d)+(1-k.waiting)*float64(k.count.Often.IO-before))
 	}()
 	reads := int(float64(k.rate) * d.Seconds())
 	for _, c := range k.chunks {
@@ -125,7 +126,7 @@ func (k *sim) advance(d time.Duration) {
 		}
 		if !c.resident && k.rate > 0 {
 			if reads == 0 { // it has to wait for its turn
-				k.count.IOStall = before + d
+				k.count.Often.IO = before + d
 				continue
 			}
 			reads--
@@ -134,9 +135,9 @@ func (k *sim) advance(d time.Duration) {
 		if !c.resident {
 			c.resident, c.loaded = true, k.now
 			k.count.Refaulted += mib
-			k.count.IOStall += k.perFault
+			k.count.Often.IO += k.perFault
 			if k.slow > 0 && k.count.Refaulted/mib%uint64(k.slow) == 0 {
-				k.count.IOStall += 100 * time.Millisecond
+				k.count.Often.IO += 100 * time.Millisecond
 			}
 			if c.mapped && !k.noFaults {
 				k.count.MajorFaults += mib / readahead
@@ -441,14 +442,39 @@ func TestOverBudget(t *testing.T) {
 			cfg.StallBudget = cmp.Or(tt.budget, cfg.StallBudget)
 			m := New(cfg)
 			waited := func(from cgroup.Sample, share float64) cgroup.Sample {
-				return cgroup.Sample{Time: from.Time.Add(tt.after), IOStall: from.IOStall + time.Duration(share*float64(tt.after))}
+				stall := cgroup.Stall{IO: from.Often.IO + time.Duration(share*float64(tt.after)), Over: from.Often.Over + tt.after}
+				return cgroup.Sample{Time: from.Time.Add(tt.after), Often: stall}
 			}
 			start := cgroup.Sample{Time: time.Unix(1000, 0)}
 			m.round = waited(start, tt.before)
-			m.stall = stallShare(start, m.round)
+			m.stall = m.round.Stalled(start)
 			now := waited(m.round, tt.during)
 			if got := m.overBudget(now); got != tt.want {
 				t.Errorf("over budget: %t, want %t", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestTurn(t *testing.T) {
+	const ms = time.Millisecond
+	tests := []struct {
+		name    string
+		horizon time.Duration
+		want    time.Duration
+	}{
+		{name: "a minute", horizon: time.Minute, want: 200 * ms},
+		{name: "an hour", horizon: time.Hour, want: 200 * ms},
+		{name: "as short as leaves the turn as long", horizon: 6400 * ms, want: 200 * ms},
+		{name: "shorter than that", horizon: 4800 * ms, want: 150 * ms},
+		{name: "as short as shortens the turn", horizon: 2560 * ms, want: 80 * ms},
+		{name: "shorter than that too", horizon: 2500 * ms, want: 80 * ms},
+		{name: "absurd", horizon: 10, want: 80 * ms},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := Turn(tt.horizon); got != tt.want {
+				t.Errorf("turn = %s, want %s", got, tt.want)
 			}
 		})
 	}
@@ -479,8 +505,8 @@ func TestNeed(t *testing.T) {
 type group struct {
 	*sim
 	readErr, reclaimErr error
-	goneErr             error // from reading it once something was evicted
-	polls               *int
+	goneErr             error            // from reading it once something was evicted
+	polls               *[]time.Duration // the turn of each
 }
 
 func (g group) Read() (cgroup.Sample, error) {
@@ -493,7 +519,7 @@ func (g group) Read() (cgroup.Sample, error) {
 	return g.sample(), g.readErr
 }
 
-func (g group) Poll() { *g.polls++ }
+func (g group) Poll(turn time.Duration) { *g.polls = append(*g.polls, turn) }
 
 func (g group) Reclaim(n uint64) error {
 	g.evict(int(n / mib))
@@ -542,7 +568,7 @@ func TestRun(t *testing.T) {
 				ctx, cancel := context.WithCancelCause(t.Context())
 				defer cancel(nil)
 				g := tt.group
-				g.sim, g.polls = newSim(map[time.Duration]int{s: 100, 0: tt.cold}), new(int)
+				g.sim, g.polls = newSim(map[time.Duration]int{s: 100, 0: tt.cold}), new([]time.Duration)
 				g.now, g.rate = time.Now(), tt.rate
 				if tt.veiled {
 					g.veiled, g.victim = true, mappedLast
@@ -580,8 +606,12 @@ func TestRun(t *testing.T) {
 				if got.Phase != tt.want || !errors.Is(err, tt.err) {
 					t.Errorf("phase %s, error %v; want %s and %v", got.Phase, err, tt.want, tt.err)
 				}
-				if least := int(time.Since(began)/pollEvery) * 9 / 10; *g.polls < least {
-					t.Errorf("polled %d times, want at least %d", *g.polls, least)
+				polls, least := *g.polls, int(time.Since(began)/cgroup.PollEvery)*9/10
+				if polls[0] != 0 || len(polls)-1 < least {
+					t.Errorf("polled %d times, first with a turn of %s; want with none, and then at least %d times", len(polls), polls[0], least)
+				}
+				if i := slices.IndexFunc(polls[1:], func(turn time.Duration) bool { return turn != Turn(cfg.Horizon) }); i >= 0 {
+					t.Errorf("polled with a turn of %s, want %s", polls[i+1], Turn(cfg.Horizon))
 				}
 				if tt.want == Settled && got.Cache > 120*mib {
 					t.Errorf("cache = %d MiB, of which 100 are in use", got.Cache/mib)

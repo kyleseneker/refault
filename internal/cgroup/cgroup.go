@@ -36,8 +36,32 @@ type Sample struct {
 	Evicted         uint64 // pages reclaimed from the cgroup
 	Refaulted       uint64 // file pages read back after they were evicted
 	MajorFaults     uint64 // times a process waited for a page that it had mapped
-	MemStall        time.Duration
-	IOStall         time.Duration
+	Often, Seldom   Stall  // what tasks waited while Poll read often, and while it did not
+}
+
+// Stall is how long tasks waited, by what Poll has counted.
+type Stall struct {
+	Mem, IO time.Duration // the time in which some task waited for memory, and for IO
+	Over    time.Duration // the time that those are the totals of
+}
+
+// share is the share of the time since an earlier count in which tasks waited for memory or for IO, whichever was more.
+// The time counts as no shorter than least.
+func (s Stall) share(since Stall, least time.Duration) float64 {
+	over := max(s.Over-since.Over, least)
+	if over <= 0 {
+		return 0
+	}
+	return min(1, float64(max(s.Mem-since.Mem, s.IO-since.IO))/float64(over))
+}
+
+// Stalled is the share of the time since an earlier sample in which tasks waited for memory or for IO, whichever was
+// more. Some waits show only while Poll reads often and others only while it does not, so each way stands for all of
+// the time, and the one that shows more counts. Each has about half of the time. One that had less than a third, as
+// after a single read, counts as if it had seen nothing else in a third: what one read finds says little about the rest.
+func (s Sample) Stalled(since Sample) float64 {
+	least := (s.Often.Over - since.Often.Over + s.Seldom.Over - since.Seldom.Over) / 3
+	return max(s.Often.share(since.Often, least), s.Seldom.share(since.Seldom, least))
 }
 
 // Cache is the memory that reclaim can take back without swap: file pages and reclaimable kernel caches.
@@ -61,6 +85,14 @@ type Group struct {
 	request  func(string) error // writes to memory.reclaim
 	proc     string             // where procfs is mounted
 	unmapped atomic.Uint64      // bytes of shared memory that no process had mapped at the last survey
+
+	mu            sync.Mutex
+	began         time.Time     // when Poll first took turns
+	polled        time.Time     // when it last read how long tasks have waited
+	cycle         int           // which two turns that was in, counted from the first; -1 if it had no turn
+	mem, io       time.Duration // what it read
+	often, seldom Stall
+	failed        error // why it could not, the last time
 }
 
 // Open checks that dir is a cgroup whose memory can be read and reclaimed. It also has to have pressure accounting, unless
@@ -79,11 +111,8 @@ func Open(dir string, blind bool) (*Group, error) {
 	g := &Group{
 		dir: dir, opened: opened, fileOnly: true, canSwap: canSwap(dir, "/proc/meminfo"), blind: blind, proc: "/proc",
 	}
-	if _, err := g.stall("memory.pressure"); err != nil {
-		return nil, err
-	}
-	if _, err := g.stall("io.pressure"); err != nil {
-		return nil, err
+	if g.Poll(0); g.failed != nil {
+		return nil, g.failed
 	}
 	g.request = g.write
 	return g, nil
@@ -99,7 +128,7 @@ func canSwap(dir, meminfo string) bool {
 	return err != nil || !ok || total > 0
 }
 
-// Read takes a sample.
+// Read takes a sample. Its stall times are those of the last Poll, and so is its error if that failed.
 func (g *Group) Read() (Sample, error) {
 	s := Sample{Time: time.Now()}
 	b, err := os.ReadFile(filepath.Join(g.dir, "memory.current"))
@@ -122,10 +151,10 @@ func (g *Group) Read() (Sample, error) {
 	s.Evicted = stat["pgsteal"] * page
 	s.Refaulted = stat["workingset_refault_file"] * page
 	s.MajorFaults = stat["pgmajfault"]
-	if s.MemStall, err = g.stall("memory.pressure"); err != nil {
-		return s, err
-	}
-	if s.IOStall, err = g.stall("io.pressure"); err != nil {
+	g.mu.Lock()
+	s.Often, s.Seldom, err = g.often, g.seldom, g.failed
+	g.mu.Unlock()
+	if err != nil {
 		return s, err
 	}
 	return s, g.same()
@@ -166,10 +195,50 @@ func (g *Group) stall(name string) (time.Duration, error) {
 	return d, err
 }
 
-// Poll reads a pressure file only so that the kernel adds up what tasks have waited since it was last read. For that it
-// takes the average over the CPUs on which tasks ran or waited. A task that always waits but moves between CPUs shows as
-// less, down to one part in as many as it was on. The shorter the time since the last read, the fewer those are.
-func (g *Group) Poll() { _, _ = os.ReadFile(filepath.Join(g.dir, "io.pressure")) }
+// PollEvery is how often to call Poll for as long as the waits of tasks matter.
+const PollEvery = 20 * time.Millisecond
+
+// Poll adds what tasks have waited to the stall times of later samples. The kernel works that out when a pressure file
+// is read, from what each CPU saw since the last time, and how long ago that was decides what shows:
+//
+//   - It takes the average over the CPUs on which tasks ran or waited. A task that always waits but moves between CPUs
+//     shows as less, down to one part in as many as it was on. The shorter the time, the fewer those are.
+//   - It weighs each CPU by the time that it had a task of the cgroup, in whole ticks of 1 to 10 ms. Of a CPU that had
+//     one for less than a tick, nothing counts, then or later. The longer the time, the fewer those are.
+//
+// No one time is right for both, and a cgroup has only one. So Poll reads at every call for one turn, and then not at
+// all for as long, and keeps apart what the two show, as Often and Seldom. With no turn it reads now, whichever it is.
+func (g *Group) Poll(turn time.Duration) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now, cycle := time.Now(), -1
+	if turn > 0 {
+		if g.began.IsZero() {
+			g.began = now
+		}
+		since := now.Sub(g.began) + PollEvery/2 // so that no call is due just when a turn ends
+		if since%(2*turn) >= turn+PollEvery {   // the one read more ends the turn
+			return
+		}
+		cycle = int(since / (2 * turn))
+	}
+	mem, err := g.stall("memory.pressure") // which makes the kernel work out both
+	io := time.Duration(0)
+	if err == nil {
+		io, err = g.stall("io.pressure")
+	}
+	if g.failed = err; err != nil {
+		return
+	}
+	if !g.polled.IsZero() {
+		to := &g.seldom
+		if cycle >= 0 && cycle == g.cycle {
+			to = &g.often
+		}
+		to.Mem, to.IO, to.Over = to.Mem+max(0, mem-g.mem), to.IO+max(0, io-g.io), to.Over+now.Sub(g.polled)
+	}
+	g.polled, g.cycle, g.mem, g.io = now, cycle, mem, io
+}
 
 // Reclaim asks the kernel to take back up to n bytes of cache, never heap. Getting less than n is not an error.
 func (g *Group) Reclaim(n uint64) error {

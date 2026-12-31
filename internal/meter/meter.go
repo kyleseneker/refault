@@ -230,7 +230,7 @@ func (m *Meter) baseline(s cgroup.Sample) {
 	m.ahead = float64(m.mark.Cache()) - float64(s.Evicted-m.mark.Evicted)
 	m.added = arrived(m.mark, s)
 	m.inflow = m.added / elapsed
-	m.stall = stallShare(m.mark, s)
+	m.stall = s.Stalled(m.mark)
 	switch {
 	case short(reread, 1, s):
 		m.finish(Constrained, s)
@@ -325,7 +325,7 @@ func (m *Meter) overBudget(s cgroup.Sample) bool {
 // extraStall is the share of the time from a to b that tasks waited because of the measurement. A wait does not show
 // while another task waits anyway, so that is more than what shows.
 func (m *Meter) extraStall(a, b cgroup.Sample) float64 {
-	return (stallShare(a, b) - m.stall) / (1 - m.stall)
+	return (b.Stalled(a) - m.stall) / (1 - m.stall)
 }
 
 // returning reports whether tasks still wait for data that this round has evicted.
@@ -488,23 +488,33 @@ func arrived(a, b cgroup.Sample) float64 {
 	return max(0, float64(b.Cache())-float64(a.Cache())+float64(b.Evicted-a.Evicted)-float64(b.Refaulted-a.Refaulted))
 }
 
-// stallShare is the share of the time from a to b that tasks spent waiting for memory or IO, whichever was more.
-func stallShare(a, b cgroup.Sample) float64 {
-	return min(1, float64(max(b.MemStall-a.MemStall, b.IOStall-a.IOStall))/float64(b.Time.Sub(a.Time)))
-}
-
 // Group is the cgroup under measurement.
 type Group interface {
 	Read() (cgroup.Sample, error)
 	Reclaim(bytes uint64) error
-	// Poll makes the stall times of later samples more accurate the more often it is called.
-	Poll()
+	// Poll adds what tasks have waited to the stall times of later samples. Called every cgroup.PollEvery, it reads that
+	// often for one turn and then not at all for one, because each way shows waits that the other does not. With no
+	// turn it reads now.
+	Poll(turn time.Duration)
 	// Survey makes later samples tell mapped files from shared memory. It may take seconds.
 	Survey()
 }
 
-// pollEvery is how often Run polls. Each time takes a tenth of a millisecond.
-const pollEvery = 20 * time.Millisecond
+const (
+	// turnsPerHorizon is how many turns at reading how long tasks wait, and at not reading it, a horizon has at least.
+	// Waits are judged over a quarter of one, which so holds four of each.
+	turnsPerHorizon = 32
+	// shortestTurn is long against the time between two polls.
+	shortestTurn = 4 * cgroup.PollEvery
+	// longestTurn is 20 ticks of the slowest clock that kernels are built with. In that time a CPU counts if it has a
+	// waiting task for a twentieth of it, which is the share that tasks may wait by default.
+	longestTurn = 200 * time.Millisecond
+)
+
+// Turn is for how long Run has the waits of tasks read often, and then for how long not at all, given the horizon.
+func Turn(horizon time.Duration) time.Duration {
+	return min(max(horizon/turnsPerHorizon, shortestTurn), longestTurn)
+}
 
 // samplesPerHorizon is how many samples Run takes at least. The stall budget can stop a round only between two of them,
 // and the round evicts for just a quarter of a horizon.
@@ -513,11 +523,12 @@ const samplesPerHorizon = 30
 // Run measures g to the end. It samples it every tick, or more often if the horizon is short, and reports each step to
 // progress, which may be nil. Once ctx is done, which progress may see to, it evicts nothing more.
 func Run(ctx context.Context, g Group, cfg Config, tick time.Duration, progress func(cgroup.Sample, Status)) (Status, error) {
-	m := New(cfg)
+	m, turn := New(cfg), Turn(cfg.Horizon)
 	tick = min(tick, max(cfg.Horizon/samplesPerHorizon, time.Millisecond))
-	t, poll := time.NewTicker(tick), time.NewTicker(pollEvery)
+	t, poll := time.NewTicker(tick), time.NewTicker(cgroup.PollEvery)
 	defer t.Stop()
 	defer poll.Stop()
+	g.Poll(0) // what tasks waited before now is not for this measurement
 	for {
 		s, err := g.Read()
 		if err == nil && m.waited(s) { // how much is mapped decides what comes next
@@ -551,7 +562,7 @@ func Run(ctx context.Context, g Group, cfg Config, tick time.Duration, progress 
 			case <-ctx.Done():
 				return m.Stop(), context.Cause(ctx)
 			case <-poll.C:
-				g.Poll()
+				g.Poll(turn)
 			case <-t.C:
 				due = true
 			}
