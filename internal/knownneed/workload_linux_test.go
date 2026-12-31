@@ -445,6 +445,17 @@ func TestMeasuredNeed(t *testing.T) {
 			if least, most := int((got.Cache-got.Slack.Total())/mib), uses*13/10; least > most && got.Phase == meter.Settled {
 				wrong = append(wrong, fmt.Sprintf("cache need without slack = %d MiB, want at most %d", least, most))
 			}
+			if tt.burst == 0 && got.Burst > 0 { // which is what it suggests to reach the mapped files, so that has to do it
+				cfg.Burst = got.Burst
+				again, err := meter.Run(t.Context(), g, cfg, tick, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Logf("with a burst of %d MiB: %s, cache %d, slack %+v, returned %d MiB", cfg.Burst/mib, again.Phase, again.Cache/mib, again.Slack, again.Returned/mib)
+				if again.Slack.Mapped > 0 || int(again.Cache/mib) > uses*13/10 {
+					wrong = append(wrong, "the burst that it suggests does not reach the mapped files")
+				}
+			}
 			if tt.burst == 0 && tt.disk == "" { // on a slow disk that others wait for, a limit that is too low does not show
 				refill(t, g, max(w.RandomPeriod, cfg.Horizon))
 				least := need

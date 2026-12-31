@@ -18,6 +18,8 @@ var (
 	slackPartDesc = desc("need_slack_part_bytes",
 		"The slack by the reason why it could not be tested: mapped data that no eviction reached, new data that has not "+
 			"had its turn, or room for a burst of new data that has come and gone.", "part")
+	burstDesc = desc("suggested_burst_bytes",
+		"The -burst that would have tested the mapped part of the slack. Missing if there is none, or none is known to.")
 	cacheDesc = desc("cache_need_bytes",
 		"Page cache that the container uses within a horizon.")
 	resultDesc = desc("result",
@@ -79,6 +81,9 @@ func (c *container) collect(ch chan<- prometheus.Metric) {
 	emit(slackPartDesc, prometheus.GaugeValue, float64(c.result.Slack.Mapped), "mapped")
 	emit(slackPartDesc, prometheus.GaugeValue, float64(c.result.Slack.New), "new")
 	emit(slackPartDesc, prometheus.GaugeValue, float64(c.result.Slack.Room), "room")
+	if c.result.Burst > 0 {
+		emit(burstDesc, prometheus.GaugeValue, float64(c.result.Burst))
+	}
 	emit(cacheDesc, prometheus.GaugeValue, float64(c.result.Cache))
 	emit(resultDesc, prometheus.GaugeValue, 1, string(c.result.Phase))
 	emit(measuredDesc, prometheus.GaugeValue, float64(c.result.Finished.Unix()))

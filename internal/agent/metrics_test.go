@@ -14,7 +14,7 @@ import (
 )
 
 func TestCollect(t *testing.T) {
-	names := []string{"need_bytes", "need_slack_bytes", "need_slack_part_bytes", "cache_need_bytes", "result", "measured_timestamp_seconds",
+	names := []string{"need_bytes", "need_slack_bytes", "need_slack_part_bytes", "suggested_burst_bytes", "cache_need_bytes", "result", "measured_timestamp_seconds",
 		"measuring", "usage_bytes", "fixed_bytes", "working_set_bytes", "evicted_bytes_total", "returned_bytes_total"}
 	for i, name := range names {
 		names[i] = "refault_container_" + name
@@ -45,6 +45,13 @@ func TestCollect(t *testing.T) {
 				"working_set_bytes": "5.24288e+07", "evicted_bytes_total": "1000", "returned_bytes_total": "500",
 				"need_bytes": "1.048576e+08", "need_slack_bytes": "7",
 				"need_slack_part_bytes/mapped": "4", "need_slack_part_bytes/new": "2", "need_slack_part_bytes/room": "1", "cache_need_bytes": "5.24288e+07",
+				"result/settled": "1", "measured_timestamp_seconds": "1.7e+09"}},
+		{name: "after a measurement with too small a burst", group: &group{cache: 100 * mib},
+			result: meter.Status{Phase: meter.Settled, Cache: 50 * mib, Slack: meter.Slack{Mapped: 4}, Burst: 8, Finished: ended},
+			want: map[string]string{"measuring": "0", "usage_bytes": "1.572864e+08", "fixed_bytes": "5.24288e+07",
+				"working_set_bytes": "5.24288e+07", "evicted_bytes_total": "1000", "returned_bytes_total": "500",
+				"need_bytes": "1.048576e+08", "need_slack_bytes": "4", "suggested_burst_bytes": "8",
+				"need_slack_part_bytes/mapped": "4", "need_slack_part_bytes/new": "0", "need_slack_part_bytes/room": "0", "cache_need_bytes": "5.24288e+07",
 				"result/settled": "1", "measured_timestamp_seconds": "1.7e+09"}},
 		{name: "after the container has ended", group: &group{err: errors.New("gone")}},
 	}

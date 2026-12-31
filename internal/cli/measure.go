@@ -19,6 +19,7 @@ type report struct {
 	Cache      uint64      `json:"cache"`
 	Slack      uint64      `json:"slack"`
 	SlackParts slackParts  `json:"slackParts"`
+	Burst      uint64      `json:"suggestedBurst"` // for -burst, to test the mapped part of the slack; zero for none
 	Usage      uint64      `json:"usageBefore"`
 	WorkingSet uint64      `json:"workingSetBefore"`
 	Rounds     int         `json:"rounds"`
@@ -63,7 +64,7 @@ func measure(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	}
 	r := report{
 		Result: status.Phase, Need: status.Need(last), Fixed: last.Fixed(), Cache: status.Cache,
-		Slack: status.Slack.Total(), SlackParts: slackParts(status.Slack),
+		Slack: status.Slack.Total(), SlackParts: slackParts(status.Slack), Burst: status.Burst,
 		Usage: first.Current, WorkingSet: first.WorkingSet(),
 		Rounds: status.Rounds, Evicted: status.Evicted, Returned: status.Returned,
 	}
@@ -98,6 +99,11 @@ func (r report) print(w io.Writer, cfg *meter.Config) error {
 		if p.bytes > 0 {
 			parts += fmt.Sprintf("  %6d MiB %s\n", mib(p.bytes), p.what)
 		}
+	}
+	if r.Burst > 0 {
+		atOnce := min(r.Burst+uint64(cfg.MaxStep*float64(r.Cache)), r.Cache)
+		parts += fmt.Sprintf("to test the mapped files, use -burst %d\n"+
+			"  it evicts some %d MiB at once, maybe more than once, and what is in use has to be read back\n", r.Burst, mib(atOnce))
 	}
 	_, err := fmt.Fprintf(w, `result: %s%s
 need: %d MiB%s
