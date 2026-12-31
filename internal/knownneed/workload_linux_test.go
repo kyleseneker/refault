@@ -332,7 +332,8 @@ func TestMeasuredNeed(t *testing.T) {
 		// Eight run at a time, in this order. No more than two of them write new data, which slows the others' disk.
 		{name: "hot mmap, cold read", change: func(w *Workload) { w.HotMapped = true }, want: meter.Settled, lo: 95, hi: 120},
 		{name: "cold heap", change: func(w *Workload) { w.ColdHeap = 150 }, want: meter.Settled, lo: 95, hi: 120},
-		{name: "constrained", change: func(w *Workload) { w.Cold = 0 }, limit: 110, want: meter.Constrained},
+		// At a new limit the kernel first takes more than it has to. Until a busy disk has brought that back, nothing is evicted.
+		{name: "constrained", alone: true, change: func(w *Workload) { w.Cold = 0 }, limit: 110, want: meter.Constrained},
 		{name: "constrained later", limit: 135, later: true, want: meter.Constrained},
 		// A burst evicts some 75 MiB at once. With no stall budget, refault does not wait for a disk that is slow to bring it back.
 		{name: "two processes", alone: true, change: func(w *Workload) { *w = Workload{Heap: 25, Hot: 25, Warm: 25, Cold: 100} },
