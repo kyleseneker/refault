@@ -500,11 +500,11 @@ func Run(ctx context.Context, g Group, cfg Config, tick time.Duration, progress 
 	defer t.Stop()
 	defer poll.Stop()
 	for {
-		// When a wait ends, how much is mapped decides what comes next.
-		if m.status.Phase != Evict && time.Since(m.mark.Time) >= cfg.Horizon {
-			g.Survey()
-		}
 		s, err := g.Read()
+		if err == nil && m.waited(s) { // how much is mapped decides what comes next
+			g.Survey()
+			s, err = g.Read()
+		}
 		if err != nil {
 			return m.Stop(), err
 		}
