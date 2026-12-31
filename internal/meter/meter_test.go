@@ -336,6 +336,12 @@ func TestStep(t *testing.T) {
 				k.rate, k.greed = 1, 1
 			},
 			want: Unsettled, lo: 400, hi: 400, returned: 700},
+		{name: "a kernel that evicts more than a slow disk brings back in a horizon", sizes: map[time.Duration]int{s: 200},
+			setup: func(k *sim, _ *Config) { k.over, k.rate = 89, 1 },
+			want:  Settled, lo: 200, hi: 200, returned: 300},
+		{name: "a kernel that evicts more than a slow disk brings back in five", sizes: map[time.Duration]int{s: 900},
+			setup: func(k *sim, c *Config) { k.over, k.rate, c.Confirm = 499, 1, 1 },
+			want:  Unsettled, lo: 900, hi: 900, returned: 320},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -476,6 +482,7 @@ func TestRun(t *testing.T) {
 		cold       int           // MiB beside the 100 that are in use
 		veiled     bool          // the cold data is mapped, comes last, and shows only in a survey
 		rate       int           // most MiB read back per second; no limit when zero
+		confirm    int           // bounces in a row that settle; the default when zero
 		stop       time.Duration // how long after the start it is stopped; never when zero
 		noProgress bool
 		horizon    time.Duration // a minute when zero
@@ -490,6 +497,7 @@ func TestRun(t *testing.T) {
 		{name: "with an absurd horizon", horizon: 10, every: s / 1000, want: Settled},
 		{name: "to the end, with data that only a survey shows", cold: 200, veiled: true, want: Settled},
 		{name: "to the end, with a burst that takes long to come back", cold: 200, veiled: true, rate: 1, want: Settled},
+		{name: "to the end, with one bounce that settles", cold: 200, confirm: 1, want: Settled},
 		{name: "without progress", noProgress: true, want: Settled},
 		{name: "cgroup is gone", group: group{readErr: errRead}, want: Baseline, err: errRead},
 		{name: "cgroup goes away", group: group{goneErr: errRead}, want: Evict, err: errRead},
@@ -520,7 +528,7 @@ func TestRun(t *testing.T) {
 					cancel(errStop)
 				}
 				cfg := DefaultConfig()
-				cfg.Horizon = cmp.Or(tt.horizon, cfg.Horizon)
+				cfg.Horizon, cfg.Confirm = cmp.Or(tt.horizon, cfg.Horizon), cmp.Or(tt.confirm, cfg.Confirm)
 				var last time.Time
 				progress := func(cgroup.Sample, Status) {
 					if every := cmp.Or(tt.every, 2*s); steps > 0 && time.Since(last) != every {
