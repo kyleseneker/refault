@@ -37,6 +37,7 @@ type sim struct {
 	limitAt  time.Duration         // when that begins, after the start
 	over     int                   // chunks evicted on top of what is asked for, if anything is
 	greed    float64               // share evicted on top of a request for more than 100 chunks, as in a burst
+	surges   map[time.Duration]int // chunks evicted on top of a request, by the time since the start
 	lag      bool                  // evictions show a step late
 	shown    uint64                // the evictions that show then
 	most     int                   // most chunks evicted per request; zero for no limit
@@ -176,7 +177,7 @@ func (k *sim) measure(t *testing.T, cfg Config) Status {
 			if k.greed > 0 && n > 100 {
 				n += int(k.greed * float64(n))
 			}
-			k.evict(n + k.over)
+			k.evict(n + k.over + k.surges[k.now.Sub(began)])
 		}
 		m.Reclaimed(k.sample())
 		k.advance(s)
@@ -277,6 +278,15 @@ func TestStep(t *testing.T) {
 		{name: "a kernel that evicts more than asked", sizes: map[time.Duration]int{s: 100, 0: 200},
 			setup: func(k *sim, _ *Config) { k.over = 10 },
 			want:  Settled, lo: 100, hi: 110, returned: 500},
+		{name: "a kernel that evicts far more than asked in the last round", sizes: map[time.Duration]int{120 * s: 100},
+			setup: func(k *sim, _ *Config) {
+				k.victim = firstIn // whether or not it is used again soon
+				for i, c := range k.chunks {
+					c.used = k.now.Add(-time.Duration(i*37%100) * c.period / 100)
+				}
+				k.surges = map[time.Duration]int{217 * s: 60}
+			},
+			want: Settled, lo: 90, hi: 100, returned: 150},
 		{name: "a kernel whose counters lag", sizes: map[time.Duration]int{s: 100, 0: 200},
 			setup: func(k *sim, _ *Config) { k.lag = true },
 			want:  Settled, lo: 100, hi: 120, returned: 100},

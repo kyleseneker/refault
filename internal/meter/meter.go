@@ -420,7 +420,7 @@ func (m *Meter) progressed(share float64) {
 // next begins another round or ends the measurement.
 func (m *Meter) next(s cgroup.Sample) {
 	last := m.status.Rounds >= m.cfg.MaxRounds
-	switch settled := m.bounces >= float64(m.cfg.Confirm) || s.Cache() < minCache; {
+	switch settled := m.bounces >= float64(m.cfg.Confirm) && m.atRest(s) || s.Cache() < minCache; {
 	case m.tooLong(s) && m.returning(s) && (!m.digging || !m.overspent):
 		// What this round has evicted is still on its way back, unless it was a burst that stalls have prevented. Another
 		// round would do no better.
@@ -434,6 +434,15 @@ func (m *Meter) next(s cgroup.Sample) {
 	default:
 		m.begin(s)
 	}
+}
+
+// atRest reports whether the cache is about as large as before this round. The kernel can take far more than it is asked
+// to. Data that is used less than once a horizon then takes some rounds to come back, and until it has, the cache is
+// smaller than the need. Growth by new data does not count, as that may never end.
+func (m *Meter) atRest(s cgroup.Sample) bool {
+	grown := float64(s.Cache()) - float64(m.round.Cache())
+	back := float64(s.Refaulted-m.round.Refaulted) - float64(s.Evicted-m.round.Evicted)
+	return worthTesting(max(-grown, min(grown, back)), s) == 0
 }
 
 // unsettled ends a measurement whose last rounds do not agree, or that stalls got in the way of. What those rounds have

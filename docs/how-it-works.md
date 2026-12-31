@@ -7,7 +7,9 @@
 2. Evict a share of its page cache through `memory.reclaim`, wait one horizon, and compare what came back with what
    the cache lost.
 3. If little came back, the evicted data was cold. Evict more. If most came back, evict less.
-4. After three rounds in a row in which most came back, the cache that is left is what the container uses.
+4. After three rounds in a row in which most came back, the cache that is left is what the container uses. If the last
+   round changed its size by more than a tenth, go on until it is at rest: the kernel may have taken far more than it was
+   asked to, and not all of that is back yet.
 
 The need is that cache plus everything the kernel cannot take back without swap: heap, shared memory and its own
 structures. Unused heap counts as needed, because a limit that ignores it gets the container killed.
