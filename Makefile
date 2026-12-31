@@ -5,14 +5,14 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X github.com/kyleseneker/refault/internal/cli.Version=$(VERSION)
 CONTAINER ?= $(shell command -v docker || command -v podman)
 IMAGE ?= refault:dev
-# The platform of the nodes, such as linux/amd64. This machine's architecture when empty.
-PLATFORM ?=
+# The platform of the nodes, such as linux/amd64
+PLATFORM ?= linux/$(shell go env GOARCH)
 # Any Linux image with a shell will do. The test binary is static.
 TEST_IMAGE ?= docker.io/library/alpine:3
 # What lets a container without privileges change its own cgroup. Docker has it from version 28, and not when rootless.
 WRITABLE_CGROUP = $(if $(findstring podman,$(shell $(CONTAINER) --version)),--systemd=always,--security-opt writable-cgroups=true)
 
-.PHONY: help build test cover lint check test-kernel image clean
+.PHONY: help build test cover lint check test-kernel image manifest clean
 
 help: ## Show targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
@@ -39,7 +39,12 @@ test-kernel: ## Measure workloads of known need on the kernel that runs your con
 		$(TEST_IMAGE) sh -c 'cat > /root/t && chmod +x /root/t && exec /root/t -test.v -test.parallel 8' < bin/knownneed.test
 
 image: ## Build the container image
-	$(CONTAINER) build $(if $(PLATFORM),--platform $(PLATFORM)) -t $(IMAGE) --build-arg VERSION=$(VERSION) .
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(notdir $(PLATFORM)) go build -trimpath -ldflags "$(LDFLAGS)" -o bin/$(PLATFORM)/refault ./cmd/refault
+	$(CONTAINER) build --platform $(PLATFORM) -t $(IMAGE) -f Dockerfile bin
+
+manifest: ## Write the manifest for IMAGE to bin/refault.yaml
+	@mkdir -p bin
+	sed -e '1s/ Build and push the image first.*//' -e 's|image: refault:dev|image: $(IMAGE)|' deploy/refault.yaml > bin/refault.yaml
 
 clean: ## Remove build output
-	rm -rf bin cover.out
+	rm -rf bin cover.out dist

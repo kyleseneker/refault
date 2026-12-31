@@ -228,6 +228,9 @@ size by, and stops.
 The image and `make test-kernel` need Docker or Podman. Make takes the first it finds, or the one in `CONTAINER`. The
 kernel test needs Docker 28 or later, not rootless, or Podman.
 
+Pushing a tag such as `v0.1.0` for a commit on main tests it, publishes the image for x86 and Arm, and drafts a GitHub
+release with [GoReleaser](https://goreleaser.com). CI tries the same on every pull request, without publishing.
+
 ## License
 
 [Apache 2.0](LICENSE)
