@@ -4,8 +4,10 @@ package agent
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/kyleseneker/refault/internal/cgroup"
@@ -141,13 +143,21 @@ func (a *Agent) track(ctx context.Context, c *container, log *slog.Logger) {
 		case errors.Is(err, errBusy):
 			pause = a.cfg.Meter.Horizon
 			log.Info("measurement stopped", "reason", err, "evicted", status.Evicted, "returned", status.Returned)
-		case ctx.Err() == nil:
+		case ctx.Err() != nil:
+		case ended(err):
+			log.Info("the container ended while it was measured", "evicted", status.Evicted, "returned", status.Returned)
+		default:
 			log.Warn("measurement failed", "error", err)
 		}
 		if !sleep(ctx, pause) {
 			return
 		}
 	}
+}
+
+// ended reports whether err comes from a cgroup that is no longer there.
+func ended(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENODEV) || errors.Is(err, cgroup.ErrReplaced)
 }
 
 // turn waits until the node has memory to spare and fewer than Parallel measurements run. It takes a slot.
