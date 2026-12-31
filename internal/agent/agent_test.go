@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -158,6 +160,7 @@ func TestSyncReplaced(t *testing.T) {
 }
 
 func TestTrack(t *testing.T) {
+	const ended = `level=INFO msg="the container ended while it was measured"`
 	tests := []struct {
 		name     string
 		groups   map[string]*group
@@ -199,8 +202,14 @@ func TestTrack(t *testing.T) {
 				}
 				return 0
 			}, after: 5 * time.Minute, log: "the node is short of memory"},
-		{name: "reports a failure", groups: map[string]*group{"a": {err: errors.New("cgroup is gone")}},
-			after: time.Minute, log: "cgroup is gone"},
+		{name: "reports a failure", groups: map[string]*group{"a": {err: errors.New("cannot read")}},
+			after: time.Minute, log: `level=WARN msg="measurement failed" namespace=shop pod=cart container=app-a error="cannot read"`},
+		{name: "takes a cgroup that is gone for the end of its container", groups: map[string]*group{"a": {err: &fs.PathError{Err: syscall.ENOENT}}},
+			after: time.Minute, log: ended},
+		{name: "takes one that goes during a read for the same", groups: map[string]*group{"a": {err: &fs.PathError{Err: syscall.ENODEV}}},
+			after: time.Minute, log: ended},
+		{name: "takes one that was replaced for the same", groups: map[string]*group{"a": {err: cgroup.ErrReplaced}},
+			after: time.Minute, log: ended},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
