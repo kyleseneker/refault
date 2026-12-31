@@ -277,7 +277,7 @@ func TestPoll(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			dir := start(t, []Workload{{Waiting: 1}})
-			slowDisk(t, dir, 120)
+			slowDisk(t, dir, "riops=120")
 			g, err := cgroup.Open(dir, false)
 			if err != nil {
 				t.Fatal(err)
@@ -312,11 +312,11 @@ func TestMeasuredNeed(t *testing.T) {
 		limit  int       // MiB; none when zero
 		later  bool      // the limit begins in the second round
 		want   meter.Phase
-		lo, hi int  // MiB of cache
-		slack  bool // part of the result may be untested
-		either bool // may also end unsettled, which leaves the need high and reports no slack
-		alone  bool // too large to run beside others, or needs more of the disk than they leave
-		reads  int  // most reads per second that the disk does for it; as many as it can when zero
+		lo, hi int    // MiB of cache
+		slack  bool   // part of the result may be untested
+		either bool   // may also end unsettled, which leaves the need high and reports no slack
+		alone  bool   // too large to run beside others, or needs more of the disk than they leave
+		disk   string // limit on what the disk reads for it in a second, as in io.max; none when empty
 	}{
 		{name: "read", want: meter.Settled, lo: 95, hi: 120},
 		{name: "read twice", change: func(w *Workload) { w.ReadTwice = true }, want: meter.Settled, lo: 95, hi: 120},
@@ -338,7 +338,8 @@ func TestMeasuredNeed(t *testing.T) {
 		// A burst evicts some 75 MiB at once. With no stall budget, refault does not wait for a disk that is slow to bring it back.
 		{name: "two processes", alone: true, change: func(w *Workload) { *w = Workload{Heap: 25, Hot: 25, Warm: 25, Cold: 100} },
 			beside: &Workload{Heap: 25, Hot: 25, Warm: 25, Cold: 100, HotMapped: true, ColdMapped: true}, want: meter.Settled, lo: 95, hi: 120},
-		{name: "two processes, slow disk", alone: true, reads: 250, budget: meter.DefaultConfig().StallBudget,
+		// 16 MiB per second. By bytes, because some disks split what is read ahead into reads of 4 KiB, and each would count.
+		{name: "two processes, slow disk", alone: true, disk: "rbps=16777216", budget: meter.DefaultConfig().StallBudget,
 			change: func(w *Workload) { *w = Workload{Heap: 25, Hot: 25, Warm: 25, Cold: 100} },
 			beside: &Workload{Heap: 25, Hot: 25, Warm: 25, Cold: 100, HotMapped: true, ColdMapped: true}, want: meter.Settled, lo: 98, hi: 120},
 		{name: "shared memory", change: func(w *Workload) { w.Shared = 100 }, want: meter.Settled, lo: 95, hi: 120},
@@ -355,10 +356,10 @@ func TestMeasuredNeed(t *testing.T) {
 			want: meter.Settled, lo: 475, hi: 1275, slack: true},
 		// A thread that waits for a slow disk anyway hides that the others wait for what was evicted. A figure may be too high
 		// then, but not too low. If it nearly always waits, nothing can be told, so nothing may be evicted.
-		{name: "random read, a thread waits", reads: 120, budget: meter.DefaultConfig().StallBudget, change: func(w *Workload) {
+		{name: "random read, a thread waits", disk: "riops=120", budget: meter.DefaultConfig().StallBudget, change: func(w *Workload) {
 			*w = Workload{Heap: 150, Random: 100, RandomPeriod: 3 * config().Horizon, Cold: 60, ColdMapped: true, Waiting: 0.8, Pinned: true}
 		}, want: meter.Settled, either: true, lo: 80, hi: 180},
-		{name: "random read, a thread always waits", reads: 120, budget: meter.DefaultConfig().StallBudget, change: func(w *Workload) {
+		{name: "random read, a thread always waits", disk: "riops=120", budget: meter.DefaultConfig().StallBudget, change: func(w *Workload) {
 			*w = Workload{Heap: 150, Random: 100, RandomPeriod: 3 * config().Horizon, Cold: 60, ColdMapped: true, Waiting: 1, Pinned: true}
 		}, want: meter.Unsettled, lo: 170, hi: 180},
 	}
@@ -386,8 +387,8 @@ func TestMeasuredNeed(t *testing.T) {
 			if tt.limit > 0 && !tt.later {
 				setLimit(t, dir, uint64(tt.limit)*mib)
 			}
-			if tt.reads > 0 {
-				slowDisk(t, dir, tt.reads)
+			if tt.disk != "" {
+				slowDisk(t, dir, tt.disk)
 			}
 			g, err := cgroup.Open(dir, false)
 			if err != nil {
@@ -434,7 +435,7 @@ func TestMeasuredNeed(t *testing.T) {
 			if least, most := int((got.Cache-got.Slack.Total())/mib), uses*13/10; least > most && got.Phase == meter.Settled {
 				wrong = append(wrong, fmt.Sprintf("cache need without slack = %d MiB, want at most %d", least, most))
 			}
-			if tt.burst == 0 && tt.reads == 0 { // on a slow disk that others wait for, a limit that is too low does not show
+			if tt.burst == 0 && tt.disk == "" { // on a slow disk that others wait for, a limit that is too low does not show
 				refill(t, g, max(w.RandomPeriod, cfg.Horizon))
 				least := need
 				if tt.slack {
@@ -488,8 +489,8 @@ func TestSwap(t *testing.T) {
 	}
 }
 
-// slowDisk limits how many reads per second the disk with the files of the test does for a cgroup.
-func slowDisk(t *testing.T, dir string, reads int) {
+// slowDisk limits what the disk with the files of the test does for a cgroup, with a key and value of io.max.
+func slowDisk(t *testing.T, dir, limit string) {
 	t.Helper()
 	var st syscall.Stat_t
 	if err := syscall.Stat(t.TempDir(), &st); err != nil {
@@ -503,7 +504,7 @@ func slowDisk(t *testing.T, dir string, reads int) {
 	if err != nil {
 		t.Skip("the files of the test are not on a disk of their own:", err)
 	}
-	limit := fmt.Sprintf("%s riops=%d", strings.TrimSpace(string(number)), reads)
+	limit = strings.TrimSpace(string(number)) + " " + limit
 	if err := os.WriteFile(filepath.Join(dir, "io.max"), []byte(limit), 0); err != nil {
 		t.Fatal(err)
 	}
