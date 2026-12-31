@@ -12,7 +12,12 @@ TEST_IMAGE ?= docker.io/library/alpine:3
 # What lets a container without privileges change its own cgroup. Docker has it from version 28, and not when rootless.
 WRITABLE_CGROUP = $(if $(findstring podman,$(shell $(CONTAINER) --version)),--systemd=always,--security-opt writable-cgroups=true)
 
-.PHONY: help build test cover lint check test-kernel image manifest clean
+# renovate: datasource=go depName=golang.org/x/vuln
+GOVULNCHECK_VERSION := v1.11.0
+# renovate: datasource=go depName=github.com/rhysd/actionlint
+ACTIONLINT_VERSION := v1.7.12
+
+.PHONY: help build test cover lint lint-files vuln check test-kernel image manifest clean
 
 help: ## Show targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
@@ -30,6 +35,13 @@ cover: ## Fail unless the unit tests cover every statement
 lint: ## Run golangci-lint, for Linux too
 	golangci-lint run ./...
 	GOOS=linux golangci-lint run ./...
+
+lint-files: ## Lint the workflows and scripts
+	go run github.com/rhysd/actionlint/cmd/actionlint@$(ACTIONLINT_VERSION)
+	shellcheck .github/*.sh
+
+vuln: ## Look for known vulnerabilities in what refault uses
+	go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
 
 check: lint cover ## Lint and cover
 

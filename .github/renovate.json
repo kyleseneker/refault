@@ -1,0 +1,24 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:best-practices",
+    ":semanticCommits",
+    "group:allNonMajor",
+    "schedule:weekly",
+    "customManagers:githubActionsVersions",
+    "customManagers:makefileVersions"
+  ],
+  "minimumReleaseAge": "7 days",
+  "osvVulnerabilityAlerts": true,
+  "postUpdateOptions": ["gomodTidy"],
+  "customManagers": [
+    {
+      "description": "k3s in the cluster test, with the checksum of its binary",
+      "customType": "regex",
+      "managerFilePatterns": [".github/workflows/ci.yml"],
+      "matchStrings": ["cluster-test\\.sh (?<currentValue>v\\S+) (?<currentDigest>[a-f0-9]{64})"],
+      "depNameTemplate": "k3s-io/k3s",
+      "datasourceTemplate": "github-release-attachments"
+    }
+  ]
+}
