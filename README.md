@@ -37,6 +37,10 @@ $ helm install refault charts/refault --namespace refault --create-namespace \
     --set image.repository=registry.example.com/refault --set image.tag=dev
 ```
 
+The agent mounts the node's cgroup hierarchy. If your cluster enforces
+[Pod Security Standards](https://kubernetes.io/docs/concepts/security/pod-security-standards/), only the `privileged`
+level allows that, so label the namespace `refault` with `pod-security.kubernetes.io/enforce=privileged`.
+
 [values.yaml](charts/refault/values.yaml) lists the settings. The agent runs on every node, as root but without
 capabilities, and writes only to `memory.reclaim`. [SECURITY.md](SECURITY.md) says what it may do.
 
