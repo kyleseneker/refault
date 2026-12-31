@@ -50,7 +50,7 @@ The first measurement begins five minutes after the start of a container and tak
 first soon and later once an hour. To size from the figures, take the highest over time:
 
 ```promql
-max_over_time(refault_container_need_bytes[7d]) * 1.15
+max by (namespace, pod, container) (max_over_time(refault_container_need_bytes[7d])) * 1.15
   unless on (namespace, pod, container) refault_container_result{result="constrained"}
 ```
 
@@ -66,7 +66,8 @@ is not known until its limit is raised. `unsettled` figures do count, and can ma
 | `refault_container_returned_bytes_total` | What measuring cost the container: data it had to read again |
 
 All are per `namespace`, `pod` and `container`, and `/metrics` on port 9743 describes the rest. The pods carry the
-`prometheus.io/scrape` annotations. For the Prometheus Operator, set `podMonitor.enabled=true`.
+`prometheus.io/scrape` annotations. For the Prometheus Operator, set `podMonitor.enabled=true`. If these labels name the
+agent instead, and the container is in `exported_container`, Prometheus needs `honor_labels: true` for this job.
 
 ## Measure one cgroup
 
