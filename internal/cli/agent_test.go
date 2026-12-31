@@ -100,7 +100,7 @@ func TestRunAgent(t *testing.T) {
 		{name: "wrong flag", args: []string{"-nodes", "1"}, err: "usage"},
 		{name: "no node", err: "NODE_NAME"},
 		{name: "no slots", args: []string{"-node", "node1", "-parallel", "0"}, err: "-parallel"},
-		{name: "no pause", args: []string{"-node", "node1", "-every", "0"}, err: "-every must be above 0"},
+		{name: "hardly a pause", args: []string{"-node", "node1", "-horizon", "10s", "-every", "9s"}, err: "-every must be at least -horizon"},
 		{name: "node pressure below zero", args: []string{"-node", "node1", "-max-node-pressure", "-0.1"}, err: "-max-node-pressure must be at least 0"},
 		{name: "node pressure that is not a number", args: []string{"-node", "node1", "-max-node-pressure", "NaN"},
 			err: "-max-node-pressure must be at least 0"},
