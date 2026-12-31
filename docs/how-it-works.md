@@ -36,6 +36,10 @@ The agent measures labelled pods every hour, at most four containers per node at
 short of memory: while tasks wait for memory more than 10% of the time and the node reclaims some. Tasks that wait
 because their own container is at its limit do not count, unless the node reclaims memory as well.
 
+A container under a steady load takes about eleven horizons, so with the defaults a node gets through some twenty
+containers an hour. With more, each has to wait longer for its turn. The chart's `parallel` changes how many are measured
+at once, and with that how much they read again at the same time.
+
 The agent leaves a new container alone for five horizons, because what a container loads at its start would pass for a
 burst. Some load data later than that, so it measures a new one again sooner: after each measurement, once the container
 has run for twice as long, until that takes an hour.
