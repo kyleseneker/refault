@@ -47,8 +47,8 @@ func runAgent(ctx context.Context, args []string, _, stderr io.Writer) error {
 	switch {
 	case o.Node == "":
 		return errors.New("set -node or NODE_NAME to the name of this node")
-	case *every <= 0: // without a pause, a container that has ended would be tried again in a tight loop
-		return errors.New("-every must be above 0")
+	case *every < m.Horizon: // with hardly a pause, a container that has ended would be tried again in a tight loop
+		return errors.New("-every must be at least -horizon")
 	case *parallel < 1:
 		return errors.New("-parallel must be at least 1")
 	case math.IsNaN(*pressure) || *pressure < 0:
