@@ -85,6 +85,7 @@ type Status struct {
 	Returned uint64    // bytes the cgroup read back
 	Cache    uint64    // bytes of cache needed, once done
 	Slack    Slack     // the part of Cache that was never offered for eviction
+	Burst    uint64    // the Config.Burst that would have tested Slack.Mapped; zero if none is known to
 	Finished time.Time // when it ended
 }
 
@@ -452,6 +453,9 @@ func (m *Meter) finish(p Phase, s cgroup.Sample) {
 		// What waits may be the burst that the room is for. Neither that nor what is mapped counts twice.
 		slack.New = min(waiting-room+m.queued, m.status.Cache-slack.Total())
 		m.status.Slack = slack
+		if slack.Mapped > 0 && !m.missed && front(s) > m.cfg.Burst {
+			m.status.Burst = (front(s) + front(s)/4 + 1<<20 - 1) >> 20 << 20 // more than now, because use varies
+		}
 	}
 }
 

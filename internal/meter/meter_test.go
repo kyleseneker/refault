@@ -163,6 +163,27 @@ func (k *sim) sample() cgroup.Sample {
 	return now
 }
 
+// measure measures k to the end.
+func (k *sim) measure(t *testing.T, cfg Config) Status {
+	t.Helper()
+	m, began := New(cfg), k.now
+	for asked := uint64(0); !m.Status().Phase.Done(); asked %= mib {
+		if k.now.Sub(began) > 2*time.Hour {
+			t.Fatalf("no result after two hours: %+v", m.Status())
+		}
+		asked += m.Step(k.sample())
+		if n := int(asked / mib); n > 0 {
+			if k.greed > 0 && n > 100 {
+				n += int(k.greed * float64(n))
+			}
+			k.evict(n + k.over)
+		}
+		m.Reclaimed(k.sample())
+		k.advance(s)
+	}
+	return m.Status()
+}
+
 func TestStep(t *testing.T) {
 	mapped := func(used func(*chunk) bool) func(*sim, *Config) {
 		return func(k *sim, _ *Config) {
@@ -193,6 +214,7 @@ func TestStep(t *testing.T) {
 		want     Phase
 		lo, hi   uint64 // MiB of cache
 		slack    Slack  // MiB
+		burst    uint64 // MiB that it suggests, with which the mapped slack has to go
 		returned uint64 // most MiB that the measurement may cost
 	}{
 		{name: "hot, warm and cold", sizes: map[time.Duration]int{s: 100, 20 * s: 100, 0: 400},
@@ -298,6 +320,9 @@ func TestStep(t *testing.T) {
 			want: Settled, lo: 100, hi: 120, returned: 600},
 		{name: "cold data behind more hot data than the burst", sizes: map[time.Duration]int{s: 100, 0: 200},
 			setup: func(k *sim, c *Config) { mapped(idle)(k, c); c.Burst = 50 * mib },
+			want:  Settled, lo: 300, hi: 300, slack: Slack{Mapped: 200}, burst: 125, returned: 100},
+		{name: "cold data behind hot data, and no round left for a burst", sizes: map[time.Duration]int{s: 100, 0: 200},
+			setup: func(k *sim, c *Config) { mapped(idle)(k, c); c.MaxRounds = 3 },
 			want:  Settled, lo: 300, hi: 300, slack: Slack{Mapped: 200}, returned: 100},
 		{name: "a kernel that evicts less than asked", sizes: map[time.Duration]int{s: 100, 0: 200},
 			setup: func(k *sim, c *Config) { mapped(idle)(k, c); k.most = 130 },
@@ -307,7 +332,7 @@ func TestStep(t *testing.T) {
 			want:  Settled, lo: 300, hi: 300, slack: Slack{Mapped: 200}, returned: 200},
 		{name: "a burst beside cold data that is out of reach", sizes: map[time.Duration]int{s: 150, 0: 200},
 			setup: func(k *sim, c *Config) { mapped(idle)(k, c); k.bursts = map[time.Duration]int{90 * s: 60} },
-			want:  Settled, lo: 410, hi: 410, slack: Slack{Mapped: 200, Room: 60}, returned: 200},
+			want:  Settled, lo: 410, hi: 410, slack: Slack{Mapped: 200, Room: 60}, burst: 188, returned: 200},
 		{name: "a burst in a steady stream", sizes: map[time.Duration]int{s: 100},
 			setup: func(k *sim, _ *Config) { k.inflow, k.bursts = 1, map[time.Duration]int{90 * s: 60} },
 			want:  Settled, lo: 220, hi: 222, slack: Slack{New: 53, Room: 60}, returned: 200},
@@ -349,22 +374,7 @@ func TestStep(t *testing.T) {
 			if tt.setup != nil {
 				tt.setup(k, &cfg)
 			}
-			m := New(cfg)
-			for asked := uint64(0); !m.Status().Phase.Done(); asked %= mib {
-				if k.now.Sub(time.Unix(1000, 0)) > 2*time.Hour {
-					t.Fatalf("no result after two hours: %+v", m.Status())
-				}
-				asked += m.Step(k.sample())
-				if n := int(asked / mib); n > 0 {
-					if k.greed > 0 && n > 100 {
-						n += int(k.greed * float64(n))
-					}
-					k.evict(n + k.over)
-				}
-				m.Reclaimed(k.sample())
-				k.advance(s)
-			}
-			got := m.Status()
+			got := k.measure(t, cfg)
 			if got.Phase != tt.want {
 				t.Fatalf("phase = %s, want %s", got.Phase, tt.want)
 			}
@@ -379,6 +389,14 @@ func TestStep(t *testing.T) {
 			}
 			if got.Returned > tt.returned*mib {
 				t.Errorf("cost %d MiB of re-reading, want at most %d", got.Returned/mib, tt.returned)
+			}
+			if got.Burst != tt.burst*mib {
+				t.Errorf("suggests a burst of %d MiB, want %d", got.Burst/mib, tt.burst)
+			}
+			if cfg.Burst = got.Burst; got.Burst > 0 {
+				if again := k.measure(t, cfg); again.Phase != Settled || again.Slack.Mapped > 0 || again.Burst > 0 {
+					t.Errorf("with the burst that it suggests: %+v", again)
+				}
 			}
 		})
 	}

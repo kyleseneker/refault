@@ -25,7 +25,8 @@
 - With the multi-generational LRU, the default `-burst` is small for a container with much hot data. One that reads 500
   MiB of hot files and maps 750 of cold ones came out at 1,306, with 750 of it as slack, where 554 is right. With
   `-burst 1073741824` (1 GiB) it came out at 556 without slack in two runs of two, and read back 1,500 MiB instead of
-  250. With the classic LRU it came out at 556 with the default. This was measured with a horizon of 2.5 seconds.
+  250. With the classic LRU it came out at 556 with the default. This was measured with a horizon of 2.5 seconds. refault
+  suggests a larger burst in such a case.
 - Shared memory that no process has mapped, such as a file in a memory-backed volume, can hide cold mapped files. A
   container's own counters do not tell it from mapped shared memory, so refault looks in the kernel's list of all
   pages. That takes about 5 ms per GiB of the node's memory in each round. A container with a 200 MiB file in memory

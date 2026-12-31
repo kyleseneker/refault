@@ -32,9 +32,11 @@ its turn is reported as slack too. And new data needs room when it arrives, so t
 horizon of the measurement brought, even if the last one brought less. That room is slack as well.
 
 The slack comes in these three parts, because they mean different things. Mapped files that were out of reach may be all
-in use or all idle; a larger `-burst` may tell. New data may be a log that nobody reads, but also a burst that is still
-in the cache and whose room the next one needs. Room is for a burst that is already gone, and the next one needs that
-too. An `unsettled` measurement reports no slack, and is uncertain as a whole.
+in use or all idle. If only a larger `-burst` can tell, refault says which: `refault measure` prints it, and the agent
+exports it as `refault_container_suggested_burst_bytes`. See [what it costs](#what-it-costs) before you use it. New data
+may be a log that nobody reads, but also a burst that is still in the cache and whose room the next one needs. Room is
+for a burst that is already gone, and the next one needs that too. An `unsettled` measurement reports no slack, and is
+uncertain as a whole.
 
 ## When the agent measures
 
@@ -71,6 +73,11 @@ That limit works between evictions, so it cannot stop one that is too large. A b
 files in use, the multi-generational LRU takes far more than it is asked for: asked for 24 MiB of 600 again and again,
 Linux 7.0 took 29 to 99% more on the whole, and up to 207 MiB at once. Asking for less at a time did not help. The
 classic LRU took what it was asked for.
+
+For a burst, refault asks for all files that are not mapped and a quarter of the cache at once. `-burst` only says how
+much the former may be. A measurement may take several bursts. What is in use has to be read back each time, and until
+then the container waits for its disk. So try it on one container first, with `refault measure` on its node. The agent
+takes `-burst` through the chart's `extraArgs`, for all the containers that it measures.
 
 Without pressure accounting refault could not tell when a measurement slows the container down, so it refuses to run.
 `-without-pressure` makes it go on, with nothing to stop a measurement that hurts.
