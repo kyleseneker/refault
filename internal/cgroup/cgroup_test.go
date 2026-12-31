@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -151,35 +152,34 @@ func TestRead(t *testing.T) {
 	full := Sample{
 		Current: 1000000, File: 600000, Shmem: 50000, Mapped: 100000, InactiveFile: 400000, SlabReclaimable: 20000,
 		Evicted: 10 * page, Refaulted: 3 * page, MajorFaults: 7,
-		MemStall: 1500 * time.Microsecond, IOStall: 2500 * time.Microsecond,
 	}
-	noStall := full
-	noStall.MemStall, noStall.IOStall = 0, 0
+	polled := full
+	polled.Often, polled.Seldom = Stall{Mem: 1, IO: 2, Over: 3}, Stall{Mem: 4, IO: 5, Over: 6}
 	tests := []struct {
 		name    string
 		changed map[string]string
 		missing []string
 		dirs    []string
-		blind   bool
+		polled  bool  // what the polls counted is in polled
+		failed  error // the last poll
 		want    Sample
 		err     string
 	}{
 		{name: "all files", want: full},
-		{name: "all files, though blind", blind: true, want: full},
-		{name: "no pressure accounting", missing: []string{"memory.pressure", "io.pressure"}, blind: true, want: noStall},
-		{name: "empty pressure files", changed: map[string]string{"memory.pressure": "", "io.pressure": ""}, blind: true, want: noStall},
-		{name: "memory pressure goes away", missing: []string{"memory.pressure"}, err: "memory.pressure: no pressure accounting"},
-		{name: "io pressure goes away", missing: []string{"io.pressure"}, err: "io.pressure: no pressure accounting"},
+		{name: "with what the polls counted", polled: true, want: polled},
+		{name: "no pressure accounting", missing: []string{"memory.pressure", "io.pressure"}, want: full},
+		{name: "the last poll failed", failed: errors.New("no poll"), err: "no poll"},
 		{name: "current is gone", dirs: []string{"memory.current"}, err: "memory.current"},
 		{name: "current is not a number", changed: map[string]string{"memory.current": "max\n"}, err: "memory.current"},
 		{name: "stat is gone", missing: []string{"memory.stat"}, err: "memory.stat"},
-		{name: "memory pressure is unreadable", dirs: []string{"memory.pressure"}, err: "memory.pressure"},
-		{name: "io pressure is not a number", changed: map[string]string{"io.pressure": "some total=x\n"}, err: "io.pressure"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := fake(t, tt.changed, tt.missing, tt.dirs...)
-			g := &Group{dir: dir, opened: identity(t, dir), blind: tt.blind}
+			g := &Group{dir: dir, opened: identity(t, dir), failed: tt.failed}
+			if tt.polled {
+				g.often, g.seldom = polled.Often, polled.Seldom
+			}
 			got, err := g.Read()
 			checkErr(t, err, tt.err)
 			if got.Time = (time.Time{}); err == nil && got != tt.want {
@@ -189,34 +189,144 @@ func TestRead(t *testing.T) {
 	}
 }
 
-func TestPoll(t *testing.T) {
+func TestStalled(t *testing.T) {
+	const ms, s = time.Millisecond, time.Second
 	tests := []struct {
-		name string
-		gone bool // the file
+		name          string
+		since         Sample
+		often, seldom Stall
+		want          float64
 	}{
-		{name: "read"},
-		{name: "no pressure accounting", gone: true},
+		{name: "never polled"},
+		{name: "not polled since", since: Sample{Often: Stall{IO: s, Over: 10 * s}}, often: Stall{IO: s, Over: 10 * s}},
+		{name: "no wait", often: Stall{Over: s}, seldom: Stall{Over: s}},
+		{name: "shows more when read often", often: Stall{IO: 300 * ms, Over: s}, seldom: Stall{IO: 50 * ms, Over: s}, want: 0.3},
+		{name: "shows more when read seldom", often: Stall{IO: 10 * ms, Over: s}, seldom: Stall{IO: 200 * ms, Over: s}, want: 0.2},
+		{name: "for memory more than for IO", often: Stall{Mem: 400 * ms, IO: 100 * ms, Over: s}, seldom: Stall{Over: s}, want: 0.4},
+		{name: "for one when read often, for the other when not", often: Stall{Mem: 100 * ms, Over: s}, seldom: Stall{IO: 150 * ms, Over: s}, want: 0.15},
+		{name: "read often only", often: Stall{IO: 200 * ms, Over: 2 * s}, want: 0.1},
+		{name: "read seldom only", seldom: Stall{Mem: 200 * ms, Over: 2 * s}, want: 0.1},
+		{name: "since an earlier sample", since: Sample{Often: Stall{IO: s, Over: 10 * s}, Seldom: Stall{IO: 3 * s, Over: 10 * s}},
+			often: Stall{IO: s + 500*ms, Over: 11 * s}, seldom: Stall{IO: 3 * s, Over: 11 * s}, want: 0.5},
+		{name: "read often for less of the time", often: Stall{IO: 80 * ms, Over: 800 * ms}, seldom: Stall{IO: 70 * ms, Over: 1200 * ms}, want: 0.1},
+		{name: "read seldom for less of the time", often: Stall{IO: 70 * ms, Over: 1300 * ms}, seldom: Stall{IO: 70 * ms, Over: 700 * ms}, want: 0.1},
+		{name: "read often for a third of the time", often: Stall{IO: 100 * ms, Over: s}, seldom: Stall{Over: 2 * s}, want: 0.1},
+		{name: "hardly read often", often: Stall{IO: 20 * ms, Over: 20 * ms}, seldom: Stall{IO: 10 * ms, Over: 2980 * ms}, want: 0.02},
+		{name: "hardly read seldom", often: Stall{IO: 10 * ms, Over: 2900 * ms}, seldom: Stall{Mem: 50 * ms, Over: 100 * ms}, want: 0.05},
+		{name: "one read so far", often: Stall{IO: 15 * ms, Over: 20 * ms}, want: 0.75},
+		// The time and the waits are not read at the same moment, so that waits can seem to take longer than the time.
+		{name: "seemingly more than all the time", often: Stall{IO: 1100 * ms, Over: s}, seldom: Stall{Over: s}, want: 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			dir := fake(t, nil, []string{"io.pressure"})
-			opened := make(chan error, 1)
-			if tt.gone {
-				close(opened)
-			} else {
-				pressure := filepath.Join(dir, "io.pressure")
-				if err := syscall.Mkfifo(pressure, 0o600); err != nil {
-					t.Fatal(err)
+			if got := (Sample{Often: tt.often, Seldom: tt.seldom}).Stalled(tt.since); math.Abs(got-tt.want) > 1e-9 {
+				t.Errorf("stalled = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestPoll(t *testing.T) {
+	const ms = time.Millisecond
+	type poll struct {
+		after   time.Duration     // since the one before
+		turn    time.Duration     // none when zero
+		mem, io time.Duration     // what the pressure files say then
+		changed map[string]string // or what they hold instead
+		missing []string
+		dirs    []string // those that are directories, which cannot be read
+	}
+	none := []string{"memory.pressure", "io.pressure"}
+	// every returns polls 20 ms apart with a turn of 80 ms, in each of which a task has waited 1 ms for memory and 2 for IO.
+	every := func(n int) (polls []poll) {
+		for i := range n {
+			polls = append(polls, poll{after: 20 * ms, turn: 80 * ms, mem: time.Duration(i) * ms, io: 2 * time.Duration(i) * ms})
+		}
+		return polls
+	}
+	tests := []struct {
+		name          string
+		blind         bool
+		polls         []poll
+		often, seldom Stall
+		err           string
+	}{
+		{name: "never"},
+		{name: "once", polls: []poll{{mem: 5 * ms, io: 7 * ms}}},
+		{name: "with no turn", polls: []poll{{mem: 5 * ms, io: 7 * ms}, {after: 20 * ms, mem: 6 * ms, io: 9 * ms}, {after: 200 * ms, mem: 9 * ms, io: 10 * ms}},
+			seldom: Stall{Mem: 4 * ms, IO: 3 * ms, Over: 220 * ms}},
+		{name: "one turn", polls: every(5), often: Stall{Mem: 4 * ms, IO: 8 * ms, Over: 80 * ms}},
+		{name: "a turn without", polls: every(8), often: Stall{Mem: 4 * ms, IO: 8 * ms, Over: 80 * ms}},
+		{name: "another turn", polls: every(13), often: Stall{Mem: 8 * ms, IO: 16 * ms, Over: 160 * ms}, seldom: Stall{Mem: 4 * ms, IO: 8 * ms, Over: 80 * ms}},
+		{name: "many turns", polls: every(8 * 50), often: Stall{Mem: 200 * ms, IO: 400 * ms, Over: 4000 * ms},
+			seldom: Stall{Mem: 196 * ms, IO: 392 * ms, Over: 3920 * ms}},
+		{name: "a long turn", polls: []poll{{turn: time.Hour}, {after: 20 * ms, turn: time.Hour, io: ms}, {after: time.Minute, turn: time.Hour, io: 3 * ms}},
+			often: Stall{IO: 3 * ms, Over: time.Minute + 20*ms}},
+		{name: "late, in the same turn", polls: []poll{{turn: 80 * ms}, {after: 70 * ms, turn: 80 * ms, io: ms}}, often: Stall{IO: ms, Over: 70 * ms}},
+		{name: "late for the read that ends the turn", polls: []poll{{turn: 80 * ms}, {after: 89 * ms, turn: 80 * ms, io: ms}}, often: Stall{IO: ms, Over: 89 * ms}},
+		{name: "too late for that", polls: []poll{{turn: 80 * ms}, {after: 90 * ms, turn: 80 * ms, io: ms}}},
+		{name: "late, in the turn without", polls: []poll{{turn: 80 * ms}, {after: 100 * ms, turn: 80 * ms, io: ms}, {after: 20 * ms, turn: 80 * ms, io: ms}}},
+		{name: "early for the next turn", polls: []poll{{turn: 80 * ms}, {after: 149 * ms, turn: 80 * ms, io: ms}}},
+		{name: "as early as is in the next turn", polls: []poll{{turn: 80 * ms}, {after: 150 * ms, turn: 80 * ms, io: ms}}, seldom: Stall{IO: ms, Over: 150 * ms}},
+		{name: "late, in the next turn", polls: []poll{{turn: 80 * ms}, {after: 170 * ms, turn: 80 * ms, io: ms}}, seldom: Stall{IO: ms, Over: 170 * ms}},
+		{name: "late, in the same turn of a later two", polls: []poll{{turn: 80 * ms}, {after: 20 * ms, turn: 80 * ms}, {after: 320 * ms, turn: 80 * ms, io: ms}},
+			often: Stall{Over: 20 * ms}, seldom: Stall{IO: ms, Over: 320 * ms}},
+		{name: "told to in a turn", polls: []poll{{turn: 80 * ms}, {after: 20 * ms, io: ms}, {after: 20 * ms, turn: 80 * ms, io: 2 * ms},
+			{after: 20 * ms, turn: 80 * ms, io: 4 * ms}}, often: Stall{IO: 2 * ms, Over: 20 * ms}, seldom: Stall{IO: 2 * ms, Over: 40 * ms}},
+		{name: "told to in a turn without", polls: []poll{{turn: 80 * ms}, {after: 120 * ms, io: ms}}, seldom: Stall{IO: ms, Over: 120 * ms}},
+		{name: "counters that start again", polls: []poll{{turn: 80 * ms, mem: 5 * ms, io: 7 * ms}, {after: 20 * ms, turn: 80 * ms, mem: ms, io: ms}},
+			often: Stall{Over: 20 * ms}},
+		{name: "no memory pressure", polls: []poll{{missing: []string{"memory.pressure"}}}, err: "memory.pressure: no pressure accounting"},
+		{name: "io pressure goes away", polls: []poll{{}, {after: 20 * ms, missing: []string{"io.pressure"}}}, err: "io.pressure: no pressure accounting"},
+		{name: "io pressure is not a number", polls: []poll{{changed: map[string]string{"io.pressure": "some total=x\n"}}}, err: "io.pressure"},
+		{name: "memory pressure is unreadable", polls: []poll{{dirs: []string{"memory.pressure"}}}, err: "memory.pressure"},
+		{name: "memory pressure is empty", polls: []poll{{changed: map[string]string{"memory.pressure": ""}}}, err: "memory.pressure: no pressure accounting"},
+		{name: "pressure accounting comes later", polls: []poll{{missing: none}, {after: 20 * ms, mem: 5 * ms}, {after: 20 * ms, mem: 6 * ms}},
+			seldom: Stall{Mem: ms, Over: 20 * ms}},
+		{name: "one poll fails", polls: []poll{{turn: 80 * ms}, {after: 20 * ms, turn: 80 * ms, missing: none}, {after: 20 * ms, turn: 80 * ms, mem: 4 * ms}},
+			often: Stall{Mem: 4 * ms, Over: 40 * ms}},
+		{name: "a failed poll in a turn without", polls: []poll{{turn: 80 * ms}, {after: 120 * ms, turn: 80 * ms, missing: none}}},
+		{name: "no pressure accounting, as agreed", blind: true, polls: []poll{{missing: none}, {after: 20 * ms, missing: none}}, seldom: Stall{Over: 20 * ms}},
+		{name: "empty pressure files, as agreed", blind: true,
+			polls: []poll{{turn: 80 * ms}, {after: 20 * ms, turn: 80 * ms, changed: map[string]string{"memory.pressure": "", "io.pressure": ""}}},
+			often: Stall{Over: 20 * ms}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				dir := fake(t, nil, nil)
+				g := &Group{dir: dir, opened: identity(t, dir), blind: tt.blind}
+				for _, p := range tt.polls {
+					time.Sleep(p.after)
+					files := map[string]string{
+						"memory.pressure": fmt.Sprintf("some avg10=0.00 avg60=0.00 avg300=0.00 total=%d\nfull avg10=0.00 total=9\n", p.mem.Microseconds()),
+						"io.pressure":     fmt.Sprintf("some avg10=0.00 avg60=0.00 avg300=0.00 total=%d\n", p.io.Microseconds()),
+					}
+					maps.Copy(files, p.changed)
+					for _, name := range slices.Concat(p.missing, p.dirs) {
+						delete(files, name)
+						if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+							t.Fatal(err)
+						}
+					}
+					for _, name := range p.dirs {
+						if err := os.Mkdir(filepath.Join(dir, name), 0o700); err != nil {
+							t.Fatal(err)
+						}
+					}
+					for name, content := range files {
+						if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+							t.Fatal(err)
+						}
+					}
+					g.Poll(p.turn)
 				}
-				go func() {
-					w, err := os.OpenFile(pressure, os.O_WRONLY, 0) // returns once the file is being read
-					opened <- errors.Join(err, w.Close())
-				}()
-			}
-			(&Group{dir: dir}).Poll()
-			if err := <-opened; err != nil {
-				t.Error(err)
-			}
+				got, err := g.Read()
+				checkErr(t, err, tt.err)
+				if got.Often != tt.often || got.Seldom != tt.seldom {
+					t.Errorf("often %+v, seldom %+v\nwant  %+v, seldom %+v", got.Often, got.Seldom, tt.often, tt.seldom)
+				}
+			})
 		})
 	}
 }

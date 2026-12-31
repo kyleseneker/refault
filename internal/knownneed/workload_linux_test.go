@@ -262,37 +262,64 @@ func logOthers(t *testing.T) {
 	})
 }
 
-// TestPoll checks that a thread that always waits shows as one, though it moves between CPUs.
+// watch polls g for a while, with the turn of a measurement or as told, and returns a sample from before and one from
+// after. Told a turn that is longer than that, it reads how long tasks wait at every poll, and told none, at no poll.
+func watch(t *testing.T, g *cgroup.Group, d time.Duration, turn ...time.Duration) (a, b cgroup.Sample) {
+	t.Helper()
+	turn = append(turn, meter.Turn(config().Horizon))
+	poll := time.NewTicker(cgroup.PollEvery)
+	defer poll.Stop()
+	g.Poll(0)
+	a = read(t, g)
+	for time.Since(a.Time) < d {
+		if <-poll.C; turn[0] > 0 {
+			g.Poll(turn[0])
+		}
+	}
+	g.Poll(0)
+	return a, read(t, g)
+}
+
+// TestPoll checks that the waits of a thread show: of one that always waits, though it moves between CPUs, and of one
+// that waits a little at a time, though its CPU then has next to nothing to do. Neither shows in the other's way.
 func TestPoll(t *testing.T) {
 	kernelTest(t)
+	always, little := Workload{Waiting: 1}, Workload{Waiting: 0.03, Pinned: true}
 	tests := []struct {
 		name string
-		poll bool
-		lo   float64 // share of the time
+		w    Workload
+		disk string          // limit on what the disk reads for it in a second, as in io.max; none when empty
+		turn []time.Duration // that of a measurement when empty
+		lo   float64         // share of the time
 	}{
-		{name: "never"}, // for comparison: the more CPUs there are, the less shows
-		{name: "often", poll: true, lo: 0.7},
+		// For comparison: the more CPUs there are, the less shows.
+		{name: "always waits, never read", w: always, disk: "riops=120", turn: []time.Duration{0}},
+		{name: "always waits", w: always, disk: "riops=120", lo: 0.7},
+		// For comparison: the slower the kernel's clock ticks, the less shows. Of a thread that waits this little, nothing does.
+		{name: "waits a little, always read", w: little, turn: []time.Duration{time.Hour}},
+		{name: "waits a little", w: little, lo: 0.01},
+		// For comparison: both at once is more than the kernel can show.
+		{name: "waits a little, on any CPU", w: Workload{Waiting: 0.03}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			dir := start(t, []Workload{{Waiting: 1}})
-			slowDisk(t, dir, "riops=120")
+			dir := start(t, []Workload{tt.w})
+			if tt.disk != "" {
+				slowDisk(t, dir, tt.disk)
+			}
 			g, err := cgroup.Open(dir, false)
 			if err != nil {
 				t.Fatal(err)
 			}
-			from := read(t, g)
-			for time.Since(from.Time) < 5*time.Second {
-				time.Sleep(20 * time.Millisecond)
-				if tt.poll {
-					g.Poll()
-				}
+			from, to := watch(t, g, 5*time.Second, tt.turn...)
+			share := func(a, b cgroup.Stall) float64 {
+				return 100 * (b.IO - a.IO).Seconds() / max(b.Over-a.Over, 1).Seconds()
 			}
-			to := read(t, g)
-			share := (to.IOStall - from.IOStall).Seconds() / to.Time.Sub(from.Time).Seconds()
-			t.Logf("waits %.0f%% of the time", 100*share)
-			if share < tt.lo {
+			t.Logf("waits %.2f%% of the time: %.2f%% of the %s in which that was read often, %.2f%% of the %s in which it was not",
+				100*to.Stalled(from), share(from.Often, to.Often), (to.Often.Over - from.Often.Over).Round(time.Millisecond),
+				share(from.Seldom, to.Seldom), (to.Seldom.Over - from.Seldom.Over).Round(time.Millisecond))
+			if got := to.Stalled(from); got < tt.lo {
 				t.Errorf("want at least %.0f%%", 100*tt.lo)
 			}
 		})
@@ -571,19 +598,13 @@ func reread(t *testing.T, g *cgroup.Group, dir string, limit uint64, window time
 	t.Helper()
 	setLimit(t, dir, limit)
 	time.Sleep(window)
-	a := read(t, g)
-	for time.Since(a.Time) < window {
-		time.Sleep(20 * time.Millisecond)
-		g.Poll() // or a thread that waits all the time hardly shows
-	}
-	b := read(t, g)
+	a, b := watch(t, g, window) // or a thread that waits all the time hardly shows
 	events, err := os.ReadFile(filepath.Join(dir, "memory.events"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	seconds := b.Time.Sub(a.Time).Seconds()
-	return float64(b.Refaulted-a.Refaulted) / mib / seconds, max(b.MemStall-a.MemStall, b.IOStall-a.IOStall).Seconds() / seconds,
-		!strings.Contains(string(events), "oom_kill 0")
+	return float64(b.Refaulted-a.Refaulted) / mib / seconds, b.Stalled(a), !strings.Contains(string(events), "oom_kill 0")
 }
 
 func setLimit(t *testing.T, dir string, bytes uint64) {
