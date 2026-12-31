@@ -24,7 +24,7 @@ need the same 100 MiB of page cache on top of their heap (Linux 6.15, sizes in M
 With refault's figure plus 10% as its memory limit, each of the first ten read next to nothing back. At 20% below their
 true need, each re-read more than 5 MiB/s. True need is heap, hot data and about 4 MiB for the process itself. Slack is
 what refault could not test: the need may be lower by up to that. It varies from run to run. `make test-kernel` repeats
-the measurement on your kernel in about four minutes. On x86 with Linux 7.0 the needs were within 2 MiB of these,
+the measurement on your kernel in under ten minutes. On x86 with Linux 7.0 the needs were within 2 MiB of these,
 except 227 to 251 for the random reads, 168 to 180 for the stream, 165 to 171 for the log and 176 to 212 for the bursts.
 The 227 was too low. It came from a run on a slow disk, in which the test had turned off refault's limit on stalls.
 
@@ -51,8 +51,9 @@ six pods that read, map or hold data, one of them with a file in memory, came ou
 One with too low a limit was reported as `constrained`. One that uses 150 MiB and streams 4 MiB/s of new data came out
 at 409, with 225 of it as slack. Pods that write in bursts were last tested in a cluster before that was fixed. For what
 can still come out wrong, see [Limits](#limits). On a machine with swap (7.0), measuring a container with 150 MiB of
-unused heap put nothing in swap. It has not run on nodes that enforce SELinux or AppArmor on containers, or in
-production.
+unused heap put nothing in swap. CI runs the manifest in a one-node [k3s](https://k3s.io) cluster on 7.0 (x86), where
+AppArmor confines the agent. SELinux was tested only outside a cluster, in a Podman container confined like the agent.
+It has not run in production.
 
 ## Measure one cgroup
 
@@ -87,8 +88,9 @@ burst. Some load data later than that, so it measures a new one again sooner: af
 has run for twice as long, until that takes an hour.
 
 The agent runs as root without capabilities, and writes only to `memory.reclaim`. For containers with shared memory it
-also reads `/proc/kpagecgroup` and `/proc/kpageflags`, which list every page of the node. A node that enforces SELinux
-or AppArmor on host paths may need an exception.
+also reads `/proc/kpagecgroup` and `/proc/kpageflags`, which list every page of the node. With SELinux, its type is
+`container_init_t`, because `container_t` may not write to cgroups. AppArmor's default profile for containers does not
+get in its way.
 
 | Metric | Meaning |
 |---|---|
