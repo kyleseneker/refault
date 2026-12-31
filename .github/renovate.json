@@ -26,6 +26,14 @@
       "matchStrings": ["cluster-test\\.sh (?<currentValue>v\\S+) (?<currentDigest>[a-f0-9]{64})"],
       "depNameTemplate": "k3s-io/k3s",
       "datasourceTemplate": "github-release-attachments"
+    },
+    {
+      "description": "The Prometheus Operator in the cluster test, with the checksum of its manifest",
+      "customType": "regex",
+      "managerFilePatterns": [".github/workflows/ci.yml"],
+      "matchStrings": ["cluster-test\\.sh v\\S+ [a-f0-9]{64}\\s+(?<currentValue>v\\S+) (?<currentDigest>[a-f0-9]{64})"],
+      "depNameTemplate": "prometheus-operator/prometheus-operator",
+      "datasourceTemplate": "github-release-attachments"
     }
   ]
 }

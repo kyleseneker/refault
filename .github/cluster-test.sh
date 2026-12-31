@@ -1,8 +1,9 @@
 #!/bin/sh
 # Starts a k3s cluster on this machine, installs the chart in it, and checks what the agent reports for pods of known
-# need. The chart is used with its defaults, but for the image and a shorter horizon.
+# need. The chart is used with its defaults, but for the image, a shorter horizon and the PodMonitor. A Prometheus that the
+# Prometheus Operator runs has to answer the README's query for sizes.
 #
-# usage: cluster-test.sh <k3s version> <sha256 of its binary>
+# usage: cluster-test.sh <k3s version> <sha256 of its binary> <operator version> <sha256 of its bundle.yaml>
 set -eu
 
 # It installs a cluster and leaves it running, which only a machine that is thrown away should have to bear.
@@ -19,6 +20,11 @@ agent() { kubectl -n refault get pods -o jsonpath='{.items[0].metadata.name}'; }
 value() { metrics | awk -v m="$1{" -v p="pod=\"$2\"" 'index($1, m) == 1 && index($1, p) {printf "%d", $2 / 1048576}'; }
 
 result() { metrics | sed -n "s/^refault_container_result{.*pod=\"$1\".*result=\"\([a-z]*\)\".*/\1/p"; }
+
+# query <PromQL> prints what Prometheus answers.
+query() {
+	kubectl get --raw "/api/v1/namespaces/default/pods/prometheus-test-0:9090/proxy/api/v1/query?query=$(printf %s "$1" | jq -sRr @uri)"
+}
 
 # pod <name> <workload> <memory limit> prints a pod to measure. See internal/knownneed for the workload, in MiB.
 pod() {
@@ -51,8 +57,20 @@ printf 'FROM scratch\nCOPY workload /workload\nENTRYPOINT ["/workload"]\n' | doc
 docker save refault:dev refault-workload:dev | sudo k3s ctr images import -
 
 until kubectl get serviceaccount default >/dev/null 2>&1; do sleep 1; done
+curl -fsSL -o /tmp/operator.yaml "https://github.com/prometheus-operator/prometheus-operator/releases/download/$3/bundle.yaml"
+echo "$4  /tmp/operator.yaml" | sha256sum -c
+kubectl create -f /tmp/operator.yaml
+kubectl wait --for condition=Established --timeout 60s crd/podmonitors.monitoring.coreos.com crd/prometheuses.monitoring.coreos.com
+kubectl create serviceaccount prometheus
+kubectl create clusterrolebinding prometheus --clusterrole view --serviceaccount default:prometheus
+kubectl apply -f - <<-EOF
+	apiVersion: monitoring.coreos.com/v1
+	kind: Prometheus
+	metadata: {name: test}
+	spec: {serviceAccountName: prometheus, scrapeInterval: 5s, podMonitorSelector: {}, podMonitorNamespaceSelector: {}}
+EOF
 sudo helm --kubeconfig /etc/rancher/k3s/k3s.yaml install refault charts/refault --namespace refault --create-namespace \
-	--wait --timeout 90s --set image.repository=refault,image.tag=dev,horizon=5s
+	--wait --timeout 90s --set image.repository=refault,image.tag=dev,horizon=5s,podMonitor.enabled=true
 sizes='"Heap": 50, "Hot": 50, "Warm": 50, "Dir": "/data"'
 {
 	pod read "{$sizes, \"Cold\": 200}" 1Gi
@@ -61,7 +79,7 @@ sizes='"Heap": 50, "Hot": 50, "Warm": 50, "Dir": "/data"'
 	pod constrained "{$sizes}" 110Mi
 } | kubectl apply -f -
 kubectl apply --dry-run=server -f bin/refault.yaml # the plain manifest of a release
-kubectl wait --for condition=Ready pod --all --timeout 90s
+kubectl wait --for condition=Ready pod --all --timeout 180s
 
 pid=$(pgrep -f '^/refault agent')
 echo "the agent's AppArmor profile: $(sudo cat "/proc/$pid/attr/current")"
@@ -86,4 +104,15 @@ check read settled 148 175
 check mapped settled 148 175
 check file-in-memory settled 348 375
 check constrained constrained 90 110
+
+# In Prometheus the figures have to carry the names of the pods that were measured. Then the query leaves out the one that
+# is constrained, and no other.
+for _ in $(seq 36); do
+	[ "$(query 'count(refault_container_result)' | jq -r '.data.result[0].value[1]')" = 4 ] && break
+	sleep 5
+done
+sizing=$(awk '/promql$/ {on = 1; next} on && length == 3 {exit} on' README.md) # up to the end of the code block
+sized=$(query "$sizing" | jq -r '[.data.result[].metric.pod] | sort | join(" ")')
+echo "sized by the README's query: ${sized:-nothing}, want file-in-memory mapped read"
+[ "$sized" = "file-in-memory mapped read" ] || bad=1
 exit $bad
