@@ -58,7 +58,7 @@ image: ## Build the container image
 chart: ## Package the Helm chart as VERSION, and render it as a plain manifest
 	mkdir -p bin && rm -f bin/refault-*.tgz
 	helm package charts/refault --version $(VERSION:v%=%) --app-version $(VERSION) --destination bin
-	{ printf 'apiVersion: v1\nkind: Namespace\nmetadata:\n  name: refault\n'; \
+	{ printf 'apiVersion: v1\nkind: Namespace\nmetadata:\n  name: refault\n  labels: {pod-security.kubernetes.io/enforce: privileged}\n'; \
 		helm template refault bin/refault-$(VERSION:v%=%).tgz --namespace refault; } > bin/refault.yaml
 
 clean: ## Remove build output
