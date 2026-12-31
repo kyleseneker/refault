@@ -10,10 +10,14 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
+	versioncollector "github.com/prometheus/client_golang/prometheus/collectors/version"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"github.com/prometheus/common/version"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -36,7 +40,7 @@ func runAgent(ctx context.Context, args []string, _, stderr io.Writer) error {
 	every := fs.Duration("every", time.Hour, "most time between two measurements of a container, which are closer together after its start")
 	parallel := fs.Int("parallel", 4, "containers under measurement at once")
 	pressure := fs.Float64("max-node-pressure", 0.10, "share of time that tasks may stall while the node reclaims memory before measurements stop")
-	listen := fs.String("listen", ":9743", "address for /metrics and /healthz")
+	listen := fs.String("listen", ":9743", "address for /metrics, /healthz and /readyz")
 	kubeconfig := fs.String("kubeconfig", "", "path to a kubeconfig, for use outside a cluster")
 	if err := parse(fs, args, stderr, 0); err != nil {
 		return err
@@ -74,9 +78,13 @@ func runAgent(ctx context.Context, args []string, _, stderr io.Writer) error {
 	a := agent.New(agent.Config{
 		Meter: *m, Tick: *tick, Every: *every, Parallel: *parallel, MaxPressure: *pressure, Blind: *blind,
 	}, log)
-	server := serve(l, a)
+	var ready atomic.Bool
+	server := serve(l, a, ready.Load)
 	log.Info("started", "node", o.Node, "selector", o.Selector, "listen", l.Addr().String(), "horizon", m.Horizon.String())
-	kube.Watch(ctx, client, o, func(t []agent.Target) { a.Sync(ctx, t) })
+	kube.Watch(ctx, client, o, func(t []agent.Target) {
+		a.Sync(ctx, t)
+		ready.Store(true)
+	})
 	a.Wait()
 	return server.Close()
 }
@@ -89,13 +97,20 @@ func clusterConfig(kubeconfig string) (*rest.Config, error) {
 	return clientcmd.BuildConfigFromFlags("", kubeconfig)
 }
 
-// serve answers on l until the returned server is closed.
-func serve(l net.Listener, c prometheus.Collector) *http.Server {
+// serve answers on l until the returned server is closed. The agent is ready once it knows the pods of its node.
+func serve(l net.Listener, c prometheus.Collector, ready func() bool) *http.Server {
+	version.Version = Version
 	registry := prometheus.NewRegistry()
-	registry.MustRegister(c)
+	registry.MustRegister(c, collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
+		versioncollector.NewCollector("refault"))
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", promhttp.HandlerFor(registry, promhttp.HandlerOpts{}))
 	mux.HandleFunc("GET /healthz", func(http.ResponseWriter, *http.Request) {})
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
+		if !ready() {
+			http.Error(w, "the pods of this node are not known yet", http.StatusServiceUnavailable)
+		}
+	})
 	s := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	go func() { _ = s.Serve(l) }()
 	return s

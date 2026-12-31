@@ -62,12 +62,16 @@ func TestTargets(t *testing.T) {
 
 func TestWatch(t *testing.T) {
 	root := mkdirs(t, idA, idB)
-	first := pod("cart", status("app", "containerd://"+idA, true))
 	tests := []struct {
 		name   string
+		empty  bool // no pods at the start
 		change func(context.Context, *fake.Clientset) error
 		want   []string // IDs after the change
 	}{
+		{name: "first pod", empty: true, change: func(ctx context.Context, c *fake.Clientset) error {
+			_, err := c.CoreV1().Pods("shop").Create(ctx, pod("till", status("app", "containerd://"+idB, true)), metav1.CreateOptions{})
+			return err
+		}, want: []string{idB}},
 		{name: "pod appears", change: func(ctx context.Context, c *fake.Clientset) error {
 			_, err := c.CoreV1().Pods("shop").Create(ctx, pod("till", status("app", "containerd://"+idB, true)), metav1.CreateOptions{})
 			return err
@@ -85,7 +89,10 @@ func TestWatch(t *testing.T) {
 			t.Parallel()
 			ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
 			defer stop()
-			client := fake.NewClientset(first)
+			client, before := fake.NewClientset(), []string(nil)
+			if !tt.empty {
+				client, before = fake.NewClientset(pod("cart", status("app", "containerd://"+idA, true))), []string{idA}
+			}
 			got := make(chan []string, 100)
 			ended := make(chan struct{})
 			go func() {
@@ -112,7 +119,7 @@ func TestWatch(t *testing.T) {
 					}
 				}
 			}
-			await([]string{idA})
+			await(before)
 			if err := tt.change(ctx, client); err != nil {
 				t.Fatal(err)
 			}

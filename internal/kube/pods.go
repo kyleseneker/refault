@@ -27,8 +27,8 @@ type Options struct {
 	Root     string // where the node's cgroup hierarchy is mounted
 }
 
-// Watch calls sync with the running containers of the selected pods on the node, at the start and after every change.
-// It returns when ctx is done.
+// Watch calls sync with the running containers of the selected pods on the node, once it has listed them and after every
+// change. It returns when ctx is done.
 func Watch(ctx context.Context, client kubernetes.Interface, o Options, sync func([]agent.Target)) {
 	pods := client.CoreV1().Pods(metav1.NamespaceAll)
 	selected := func(l metav1.ListOptions) metav1.ListOptions {
@@ -61,6 +61,11 @@ func Watch(ctx context.Context, client kubernetes.Interface, o Options, sync fun
 		},
 	})
 	go controller.RunWithContext(ctx)
+	go func() { // a node without such pods brings no event
+		if cache.WaitForCacheSync(ctx.Done(), controller.HasSynced) {
+			notify()
+		}
+	}()
 	for {
 		select {
 		case <-ctx.Done():
