@@ -90,7 +90,9 @@ jobs:
           docker tag "$(docker images --format '{{.Repository}}:{{.Tag}}' ghcr.io/kyleseneker/refault | grep -e '-amd64$')" refault:dev
           docker run --rm refault:dev version
       - name: Measure pods in a cluster whose node enforces AppArmor
-        run: .github/cluster-test.sh v1.37.4+k3s1 ad6b0a993104a25431e33689048daa021c446e0dbe084da22ab3efe4cea65107
+        run: >-
+          .github/cluster-test.sh v1.37.4+k3s1 ad6b0a993104a25431e33689048daa021c446e0dbe084da22ab3efe4cea65107
+          v0.96.0 c376a7be496538663958e2ac55ac726857f6b785384af9aa69f2bf4499b42be2
       - name: Show the cluster
         if: failure()
         run: |
