@@ -1,0 +1,44 @@
+version: 2
+
+before:
+  hooks:
+    - make manifest IMAGE=ghcr.io/kyleseneker/refault:v{{ .Version }}
+
+builds:
+  - main: ./cmd/refault
+    goos: [linux]
+    goarch: [amd64, arm64]
+    env: [CGO_ENABLED=0]
+    flags: [-trimpath]
+    ldflags: -s -w -X github.com/kyleseneker/refault/internal/cli.Version=v{{ .Version }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+dockers_v2:
+  - images: [ghcr.io/kyleseneker/refault]
+    tags: ["v{{ .Version }}"]
+    annotations:
+      org.opencontainers.image.description: Measures how much memory a Kubernetes pod really needs
+      org.opencontainers.image.licenses: Apache-2.0
+      org.opencontainers.image.revision: "{{ .FullCommit }}"
+      org.opencontainers.image.source: https://github.com/kyleseneker/refault
+      org.opencontainers.image.version: "{{ .Version }}"
+
+checksum:
+  extra_files:
+    - glob: bin/refault.yaml
+
+changelog:
+  use: github
+  filters:
+    exclude: ["^ci", "^docs", "^test"]
+  groups:
+    - title: New
+      regexp: "^feat"
+    - title: Fixed
+      regexp: "^fix"
+    - title: Other
+
+release:
+  draft: true # somebody has to look at it and publish it
+  extra_files:
+    - glob: bin/refault.yaml

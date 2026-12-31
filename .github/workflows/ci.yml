@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
@@ -71,8 +72,15 @@ jobs:
         with:
           go-version-file: go.mod
           check-latest: true
-      - run: make image CONTAINER=docker
-      - run: docker run --rm refault:dev version
+      - name: Build a release without publishing it
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: v2.20.7
+          args: release --snapshot --clean
+      - name: Take its image for this machine
+        run: |
+          docker tag "$(docker images --format '{{.Repository}}:{{.Tag}}' ghcr.io/kyleseneker/refault | grep -e '-amd64$')" refault:dev
+          docker run --rm refault:dev version
       - name: Measure pods in a cluster whose node enforces AppArmor
         run: .github/cluster-test.sh v1.37.4+k3s1 ad6b0a993104a25431e33689048daa021c446e0dbe084da22ab3efe4cea65107
       - name: Show the cluster
