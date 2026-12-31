@@ -9,7 +9,8 @@ or Podman. `make help` lists all targets.
 - `make check` lints and requires that the unit tests cover every statement.
 - `make test-kernel` measures workloads of known need on the kernel that runs your containers. Run it if you change how
   refault measures. CI does so with both of the kernel's LRUs.
-- `make lint-files` lints the workflows and scripts. It needs [shellcheck](https://www.shellcheck.net).
+- `make lint-files` lints the workflows, scripts and Helm chart. It needs [shellcheck](https://www.shellcheck.net) and
+  Helm.
 - `make vuln` looks for known vulnerabilities in what refault uses.
 
 Tests are table-driven where there is more than one case, and sit next to the file they test. A change to the
@@ -20,6 +21,6 @@ them.
 
 ## Releases
 
-Pushing a tag such as `v0.1.0` for a commit on main tests it, publishes the image for x86 and Arm, and drafts a GitHub
-release with [GoReleaser](https://goreleaser.com). Read the draft and publish it. CI builds the same on every pull
-request, without publishing.
+Pushing a tag such as `v0.1.0` for a commit on main tests it, publishes the image for x86 and Arm and the
+[Helm](https://helm.sh) chart, and drafts a GitHub release with [GoReleaser](https://goreleaser.com). Read the draft and
+publish it. CI builds the same on every pull request, without publishing.

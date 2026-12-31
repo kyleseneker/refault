@@ -1,4 +1,4 @@
-# Pushing a tag such as v0.1.0 tests that commit, publishes the image, and drafts a GitHub release. See .goreleaser.yaml.
+# Pushing a tag such as v0.1.0 tests that commit, publishes the image and the chart, and drafts a GitHub release. See .goreleaser.yaml.
 # The cluster job of ci.yml tries the same on every pull request, without publishing.
 name: release
 
@@ -43,3 +43,7 @@ jobs:
         with:
           version: ${{ env.GORELEASER_VERSION }}
           args: release --clean
+      - name: Publish the chart
+        run: |
+          echo "$GITHUB_TOKEN" | helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          helm push bin/refault-*.tgz oci://ghcr.io/kyleseneker/charts
