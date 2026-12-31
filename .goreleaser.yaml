@@ -23,7 +23,12 @@ dockers_v2:
       org.opencontainers.image.source: https://github.com/kyleseneker/refault
       org.opencontainers.image.version: "{{ .Version }}"
 
+# Without the version, so that a link to the latest release stays the same.
+archives:
+  - name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}"
+
 checksum:
+  name_template: checksums.txt
   extra_files:
     - glob: bin/refault.yaml
     - glob: bin/refault-*.tgz
@@ -41,6 +46,7 @@ changelog:
 
 release:
   draft: true # somebody has to look at it and publish it
+  prerelease: auto # for a tag such as v0.1.0-rc.1
   extra_files:
     - glob: bin/refault.yaml
     - glob: bin/refault-*.tgz
