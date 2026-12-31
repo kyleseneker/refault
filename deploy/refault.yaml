@@ -82,6 +82,8 @@ spec:
               drop: [ALL]
             seccompProfile:
               type: RuntimeDefault
+            seLinuxOptions:
+              type: container_init_t # may write to cgroups, unlike container_t. No effect on nodes without SELinux
           volumeMounts:
             - name: cgroup
               mountPath: /host/cgroup
