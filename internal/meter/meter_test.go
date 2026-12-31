@@ -475,6 +475,7 @@ func TestRun(t *testing.T) {
 		group      group
 		cold       int           // MiB beside the 100 that are in use
 		veiled     bool          // the cold data is mapped, comes last, and shows only in a survey
+		rate       int           // most MiB read back per second; no limit when zero
 		stop       time.Duration // how long after the start it is stopped; never when zero
 		noProgress bool
 		horizon    time.Duration // a minute when zero
@@ -488,6 +489,7 @@ func TestRun(t *testing.T) {
 		{name: "with a short horizon", cold: 200, horizon: 15 * s, every: s / 2, want: Settled},
 		{name: "with an absurd horizon", horizon: 10, every: s / 1000, want: Settled},
 		{name: "to the end, with data that only a survey shows", cold: 200, veiled: true, want: Settled},
+		{name: "to the end, with a burst that takes long to come back", cold: 200, veiled: true, rate: 1, want: Settled},
 		{name: "without progress", noProgress: true, want: Settled},
 		{name: "cgroup is gone", group: group{readErr: errRead}, want: Baseline, err: errRead},
 		{name: "cgroup goes away", group: group{goneErr: errRead}, want: Evict, err: errRead},
@@ -505,7 +507,7 @@ func TestRun(t *testing.T) {
 				defer cancel(nil)
 				g := tt.group
 				g.sim, g.polls = newSim(map[time.Duration]int{s: 100, 0: tt.cold}), new(int)
-				g.now = time.Now()
+				g.now, g.rate = time.Now(), tt.rate
 				if tt.veiled {
 					g.veiled, g.victim = true, mappedLast
 					for _, c := range g.chunks {
