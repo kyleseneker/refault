@@ -75,8 +75,12 @@ func measure(ctx context.Context, args []string, stdout, stderr io.Writer) error
 
 func (r report) print(w io.Writer, cfg *meter.Config) error {
 	if r.Result == meter.Constrained {
-		_, err := fmt.Fprintf(w, "need: more than the %d MiB in use; it is already short of memory\n", mib(r.Need))
+		_, err := fmt.Fprintf(w, "result: %s\nneed: more than the %d MiB in use; it is already short of memory\n", r.Result, mib(r.Need))
 		return err
+	}
+	doubt := ""
+	if r.Result == meter.Unsettled {
+		doubt = "; use kept changing or stalls got in the way, so the need is a high estimate and all of its cache is uncertain"
 	}
 	slack, parts := "", ""
 	if r.Slack > 0 {
@@ -95,12 +99,13 @@ func (r report) print(w io.Writer, cfg *meter.Config) error {
 			parts += fmt.Sprintf("  %6d MiB %s\n", mib(p.bytes), p.what)
 		}
 	}
-	_, err := fmt.Fprintf(w, `need: %d MiB%s
+	_, err := fmt.Fprintf(w, `result: %s%s
+need: %d MiB%s
   %6d MiB heap and other fixed memory
   %6d MiB cache used within %s
 %sbefore: %d MiB in use, working set %d MiB
 cost: %d MiB read back after eviction
-`, mib(r.Need), slack, mib(r.Fixed), mib(r.Cache), cfg.Horizon, parts, mib(r.Usage), mib(r.WorkingSet), mib(r.Returned))
+`, r.Result, doubt, mib(r.Need), slack, mib(r.Fixed), mib(r.Cache), cfg.Horizon, parts, mib(r.Usage), mib(r.WorkingSet), mib(r.Returned))
 	return err
 }
 

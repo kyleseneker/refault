@@ -42,14 +42,14 @@ func TestMeasure(t *testing.T) {
 		want string
 		err  string
 	}{
-		{name: "text", args: append(fast, cgroupDir(t)), want: "need: 100 MiB\n      99 MiB heap"},
+		{name: "text", args: append(fast, cgroupDir(t)), want: "result: settled\nneed: 100 MiB\n      99 MiB heap"},
 		{name: "json", args: append(fast, "-json", cgroupDir(t)), want: `{"result":"settled","need":104857600,"fixed":103809024,"cache":1048576,`},
 		{name: "interrupted", ctx: cancelled, args: []string{cgroupDir(t)}, err: "context canceled"},
 		{name: "no directory", err: "usage"},
 		{name: "no horizon", args: []string{"-horizon", "0", cgroupDir(t)}, err: "-horizon"},
 		{name: "no tick", args: []string{"-tick", "0", cgroupDir(t)}, err: "-tick"},
 		{name: "no pressure accounting", args: append(fast, noPressure), err: "psi=1"},
-		{name: "no pressure accounting, as agreed", args: append(fast, "-without-pressure", noPressure), want: "need: 100 MiB"},
+		{name: "no pressure accounting, as agreed", args: append(fast, "-without-pressure", noPressure), want: "result: settled\nneed: 100 MiB"},
 		{name: "not a cgroup", args: []string{t.TempDir()}, err: "not a cgroup"},
 	}
 	for _, tt := range tests {
@@ -72,9 +72,9 @@ func TestMeasure(t *testing.T) {
 func TestPrint(t *testing.T) {
 	const m = 1 << 20
 	r := report{Result: meter.Settled, Need: 154 * m, Fixed: 54 * m, Cache: 100 * m, Usage: 354 * m, WorkingSet: 53 * m, Returned: 56 * m}
-	untested, constrained := r, r
+	untested, unsettled, constrained := r, r, r
 	untested.Slack, untested.SlackParts = 20*m, slackParts{Mapped: 12 * m, New: 5 * m, Room: 3 * m}
-	constrained.Result = meter.Constrained
+	unsettled.Result, constrained.Result = meter.Unsettled, meter.Constrained
 	const parts = `      54 MiB heap and other fixed memory
      100 MiB cache used within 1m0s
 `
@@ -86,13 +86,15 @@ cost: 56 MiB read back after eviction
 		r    report
 		want string
 	}{
-		{name: "settled", r: r, want: "need: 154 MiB\n" + parts + rest},
-		{name: "partly untested", r: untested, want: "need: 154 MiB (up to 20 MiB of it untested)\n" + parts + `untested:
+		{name: "settled", r: r, want: "result: settled\nneed: 154 MiB\n" + parts + rest},
+		{name: "partly untested", r: untested, want: "result: settled\nneed: 154 MiB (up to 20 MiB of it untested)\n" + parts + `untested:
       12 MiB mapped files that no eviction reached, in use or not
        5 MiB new data that had no turn for eviction, in use or not
        3 MiB room for a burst of new data like the largest one seen
 ` + rest},
-		{name: "constrained", r: constrained, want: "need: more than the 154 MiB in use; it is already short of memory\n"},
+		{name: "unsettled", r: unsettled, want: "result: unsettled; use kept changing or stalls got in the way, so the need is a high estimate " +
+			"and all of its cache is uncertain\nneed: 154 MiB\n" + parts + rest},
+		{name: "constrained", r: constrained, want: "result: constrained\nneed: more than the 154 MiB in use; it is already short of memory\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
