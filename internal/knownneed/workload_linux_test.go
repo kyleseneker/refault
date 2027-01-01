@@ -408,6 +408,9 @@ func TestMeasuredNeed(t *testing.T) {
 		{name: "two processes, very slow disk", alone: true, disk: "rbps=5242880", budget: meter.DefaultConfig().StallBudget, settle: 1,
 			change: func(w *Workload) { *w = Workload{Heap: 25, Hot: 15, Warm: 15} },
 			beside: &Workload{Heap: 25, Hot: 110, Warm: 110, HotMapped: true}, want: meter.Settled, either: true, lo: 240, hi: 260},
+		// A round leaves less than what is too small to matter, and the disk takes more than six horizons to bring the rest back.
+		{name: "small, very slow disk", disk: "rbps=65536", budget: meter.DefaultConfig().StallBudget,
+			change: func(w *Workload) { *w = Workload{Heap: 20, Hot: 5} }, want: meter.Settled, either: true, lo: 4, hi: 6},
 		{name: "shared memory", change: func(w *Workload) { w.Shared = 100 }, want: meter.Settled, lo: 95, hi: 120},
 		{name: "file in memory, cold mmap", change: func(w *Workload) { w.ColdMapped, w.InMemory = true, 200 }, want: meter.Settled, lo: 95, hi: 120},
 		// It must not pass for mapped files, which would be out of reach here and so count as slack.
