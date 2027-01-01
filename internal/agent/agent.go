@@ -29,8 +29,8 @@ type Config struct {
 	Meter meter.Config
 	// Tick is the time between two samples of a container under measurement.
 	Tick time.Duration
-	// Every is the most time between two measurements of a container. A new one may not have loaded all of its data yet,
-	// so after each measurement it is measured again once it has run for twice as long.
+	// Every is the longest pause between two measurements of a container. A new one may not have loaded all of its data
+	// yet, so after each measurement it is measured again once it has run for twice as long.
 	Every time.Duration
 	// Parallel is the number of containers under measurement at once.
 	Parallel int
