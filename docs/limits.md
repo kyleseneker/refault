@@ -37,6 +37,11 @@
   came out at 435 with 1 MiB/s of new data and at 587 with 4.
 - When other jobs start to keep the disk so busy that the container always waits, a measurement takes longer or ends
   `unsettled`, with a figure that is too high.
+- With `-stall 1`, or with `-without-pressure` on a kernel that has no pressure accounting, the need can come out too
+  low on a slow disk, with no slack to show for it. Only the time that tasks wait tells data that is slow to come back
+  from data that is not used. This was seen in a simulator and not on a kernel: with 200 MiB in use all the time and a
+  disk that reads 128 KiB/s, the need came out at 173 with either flag. With the defaults the measurement ended
+  `unsettled` at 200.
 - A container whose tasks wait for the disk most of the time even before it is measured often ends `unsettled`, with a
   figure that is too high. Above 90% of the time it always does.
 - If that waiting stops during the measurement, the limit on stalls is too generous for the rest of it, and the figure

@@ -36,7 +36,8 @@ type Config struct {
 	Parallel int
 	// MaxPressure is the share of time that tasks on the node may wait for memory before measurements stop.
 	MaxPressure float64
-	// Blind is whether to measure where the kernel has no pressure accounting. Nothing then stops a measurement that hurts.
+	// Blind is whether to measure where the kernel has no pressure accounting. Nothing then stops a measurement that hurts,
+	// and on a slow disk a need can come out too low.
 	Blind bool
 }
 
