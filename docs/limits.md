@@ -54,8 +54,8 @@
     part of the time showed as 2.7 to 24.6%. Asked only at the start and the end, the kernel showed 3.2 to 24.5% for
     them, and asked 50 times a second all the time, 0.5% at most.
   - What both ways hide is still lost. On that kernel, nothing showed of a thread for which the kernel otherwise showed
-    1.2%, and a thread that read from the disk for 10% of the time and moved between CPUs showed as 5%. So the 5% that
-    refault allows can be more for a container with few threads.
+    1.2%, and a thread that moved between CPUs showed as 5.0%, where it showed as 6.5% when it stayed on one. So the 5%
+    that refault allows can be more for a container with few threads.
   - A horizon shorter than 6.4 seconds shortens the time that refault does not ask, and with it what a slow clock
     shows. With 2.5 seconds on that kernel, next to nothing showed of a thread for which the kernel otherwise showed 6%.
 - The kernel's figure for a node short of memory also counts tasks that wait at their own container's limit. The agent
