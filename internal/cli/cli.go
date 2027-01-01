@@ -78,10 +78,10 @@ func meterFlags(fs *flag.FlagSet) (cfg *meter.Config, tick *time.Duration, blind
 	c := meter.DefaultConfig()
 	fs.DurationVar(&c.Horizon, "horizon", c.Horizon, "how long memory may sit unused before it counts as not needed")
 	fs.Uint64Var(&c.Burst, "burst", c.Burst, "most hot cache, in bytes, to evict at once, along with a quarter of the cache, to test what lies behind it")
-	fs.Float64Var(&c.StallBudget, "stall", c.StallBudget, "extra share of time that tasks may stall before a round stops evicting")
+	fs.Float64Var(&c.StallBudget, "stall", c.StallBudget, "extra share of time that tasks may stall before a round stops evicting; with 1, nothing stops it, and on a slow disk the need can come out too low")
 	tick = fs.Duration("tick", 2*time.Second, "time between samples during a measurement, at most a 30th of -horizon")
 	blind = fs.Bool("without-pressure", false,
-		"measure even if the kernel has no pressure accounting, and nothing would stop a measurement that slows tasks down")
+		"measure even if the kernel has no pressure accounting; nothing would stop a measurement that slows tasks down, and on a slow disk the need can come out too low")
 	return &c, tick, blind
 }
 

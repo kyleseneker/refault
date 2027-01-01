@@ -82,4 +82,6 @@ then the container waits for its disk. So try it on one container first, with `r
 takes `-burst` through the chart's `extraArgs`, for all the containers that it measures.
 
 Without pressure accounting refault could not tell when a measurement slows the container down, so it refuses to run.
-`-without-pressure` makes it go on, with nothing to stop a measurement that hurts.
+`-without-pressure` makes it go on, with nothing to stop a measurement that hurts. `-stall 1` has the same effect where
+there is pressure accounting. With either, refault also does not see that tasks still wait for what it evicted, and on a
+slow disk the need can come out [too low](limits.md).
