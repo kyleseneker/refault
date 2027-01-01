@@ -41,11 +41,22 @@
   figure that is too high. Above 90% of the time it always does.
 - If that waiting stops during the measurement, the limit on stalls is too generous for the rest of it, and the figure
   may be too low. In 48 runs on a disk limited to 120 reads per second, none was more than 8% too low.
-- The kernel understates how long tasks wait, more so the more CPUs a machine has. It averages the waiting over the CPUs
-  on which a task ran or waited, so a thread that moves between them shows as less. refault makes it do so 50 times a
-  second, which leaves little time to move. A thread that always waited for the disk and could use 7 CPUs then showed as
-  81 to 98%, instead of 21 to 23%. Some of the waiting is still lost: a thread that waited 20% of the time showed as
-  13%. So the 5% that refault allows can be more for a container with few threads.
+- The kernel understates how long tasks wait, in two ways, and what helps against one makes the other worse. It
+  averages the waiting over the CPUs on which a task ran or waited since it was last asked, so a thread that moves
+  between them shows as less: the longer ago, the less. And it counts a CPU by the whole ticks of its clock for which
+  the CPU had a task of the container, so of a CPU that had one for less than a tick since then, nothing shows: the
+  shorter ago and the slower the clock, the less. refault asks 50 times a second for a fifth of a second, then not at
+  all for as long, and goes by whichever shows more.
+  - A thread that always waited for the disk and could use 7 CPUs showed as 93 to 97%. Asked only at the start and the
+    end, the kernel showed 22 to 26%.
+  - On Amazon Linux 2023, whose clock ticks 100 times a second, threads that had a CPU to themselves and waited for a
+    part of the time showed as 2.7 to 24.6%. Asked only at the start and the end, the kernel showed 3.2 to 24.5% for
+    them, and asked 50 times a second all the time, 0.5% at most.
+  - What both ways hide is still lost. On that kernel, nothing showed of a thread for which the kernel otherwise showed
+    1.2%, and a thread that read from the disk for 10% of the time and moved between CPUs showed as 5%. So the 5% that
+    refault allows can be more for a container with few threads.
+  - A horizon shorter than 6.4 seconds shortens the time that refault does not ask, and with it what a slow clock
+    shows. With 2.5 seconds on that kernel, next to nothing showed of a thread for which the kernel otherwise showed 6%.
 - The kernel's figure for a node short of memory also counts tasks that wait at their own container's limit. The agent
   ignores it while the node reclaims nothing. On a node whose free memory is full of cache, which the kernel then
   reclaims all the time, one such container can still keep the agent from measuring the others.
