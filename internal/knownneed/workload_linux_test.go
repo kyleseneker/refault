@@ -2,6 +2,7 @@ package knownneed
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -105,7 +106,8 @@ func delegate() error {
 }
 
 // start runs the workloads in one cgroup of their own, a process each, and returns once they have loaded their data.
-func start(t *testing.T, ws []Workload) string {
+// Given names, it makes a cgroup of each inside the one before and runs the workloads in the last.
+func start(t *testing.T, ws []Workload, inside ...string) string {
 	t.Helper()
 	dir := filepath.Join(root, strings.NewReplacer("/", "_", " ", "_", ",", "").Replace(t.Name()))
 	if err := os.Mkdir(dir, 0o755); err != nil {
@@ -116,6 +118,18 @@ func start(t *testing.T, ws []Workload) string {
 	if err := os.WriteFile(filepath.Join(dir, "memory.swap.max"), []byte("0"), 0); err != nil && !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
 	}
+	last := dir
+	for _, name := range inside {
+		if err := os.WriteFile(filepath.Join(last, "cgroup.subtree_control"), []byte("+memory +io"), 0); err != nil {
+			t.Fatal(err)
+		}
+		in := filepath.Join(last, name)
+		if err := os.Mkdir(in, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Remove(in) })
+		last = in
+	}
 	for _, w := range ws {
 		w.Dir = t.TempDir()
 		spec, err := json.Marshal(w)
@@ -123,7 +137,7 @@ func start(t *testing.T, ws []Workload) string {
 			t.Fatal(err)
 		}
 		cmd := exec.Command("/proc/self/exe")
-		cmd.Env = append(os.Environ(), workloadEnv+"="+string(spec), cgroupEnv+"="+dir, "GOMAXPROCS=1")
+		cmd.Env = append(os.Environ(), workloadEnv+"="+string(spec), cgroupEnv+"="+last, "GOMAXPROCS=1")
 		cmd.Stderr = os.Stderr
 		cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 		out, err := cmd.StdoutPipe()
@@ -262,22 +276,29 @@ func logOthers(t *testing.T) {
 	})
 }
 
-// watch polls g for a while, with the turn of a measurement or as told, and returns a sample from before and one from
-// after. Told a turn that is longer than that, it reads how long tasks wait at every poll, and told none, at no poll.
-func watch(t *testing.T, g *cgroup.Group, d time.Duration, turn ...time.Duration) (a, b cgroup.Sample) {
+// watch polls the groups for a while, each with its turn, and returns a sample of each from before and one from after.
+// A group whose turn is zero is asked how long tasks wait only at the start and the end.
+func watch(t *testing.T, d time.Duration, groups []*cgroup.Group, turns []time.Duration) (from, to []cgroup.Sample) {
 	t.Helper()
-	turn = append(turn, meter.Turn(config().Horizon))
 	poll := time.NewTicker(cgroup.PollEvery)
 	defer poll.Stop()
-	g.Poll(0)
-	a = read(t, g)
-	for time.Since(a.Time) < d {
-		if <-poll.C; turn[0] > 0 {
-			g.Poll(turn[0])
+	for _, g := range groups {
+		g.Poll(0)
+		from = append(from, read(t, g))
+	}
+	for time.Since(from[0].Time) < d {
+		<-poll.C
+		for i, g := range groups {
+			if turns[i] > 0 {
+				g.Poll(turns[i])
+			}
 		}
 	}
-	g.Poll(0)
-	return a, read(t, g)
+	for _, g := range groups {
+		g.Poll(0)
+		to = append(to, read(t, g))
+	}
+	return from, to
 }
 
 // TestPoll checks that the waits of a thread show, whichever way the kernel hides them, when polled as a measurement
@@ -288,45 +309,50 @@ func TestPoll(t *testing.T) {
 	if err := unix.ClockGetres(unix.CLOCK_MONOTONIC_COARSE, &tick); err != nil {
 		t.Fatal(err)
 	}
-	// So little that its CPU has something to do for six tenths of a tick between two polls.
+	// So little that its CPU has something to do for six tenths of a tick between two polls, if the disk is fast.
 	little := 0.6 * float64(tick.Nano()) / float64(cgroup.PollEvery)
 	tests := []struct {
 		name   string
 		w      Workload
 		disk   string  // limit on what the disk reads for it in a second, as in io.max; none when empty
-		lo     float64 // share of the time
+		lo, hi float64 // share of the time; no upper bound when hi is zero
 		unread bool    // or of what shows when the kernel is not asked in between
 	}{
 		// It moves between CPUs, and shows as less the longer the kernel is not asked: the more CPUs, the less.
 		{name: "always waits", w: Workload{Waiting: 1}, disk: "riops=120", lo: 0.7},
 		// Its CPU counts by whole ticks, so it shows as less the more often the kernel is asked: the slower the clock, the
-		// less. Left alone, the kernel shows all of a thread that stays on its CPU.
-		{name: "waits a little", w: Workload{Waiting: little, Pinned: true}, lo: 0.5, unread: true},
+		// less. Left alone, the kernel shows all of a thread that stays on its CPU. Polled, it is two thirds of that at
+		// worst, if the disk is now and then slow and only while the kernel is asked often, where the short waits do not
+		// show. And it is twice that at most, if all the waits are in the turns of one kind.
+		{name: "waits a little", w: Workload{Waiting: little, Pinned: true}, lo: 0.5, hi: 2.5, unread: true},
 		// For comparison: both at once is more than the kernel can show.
 		{name: "waits a little, on any CPU", w: Workload{Waiting: little}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			dir := start(t, []Workload{tt.w})
+			// The kernel counts the waits for each of three cgroups, one inside the other, and asking it for one's does not
+			// change another's. So the three ways of asking are compared by the same waits.
+			const turns, always = "turns", "always"
+			dir := start(t, []Workload{tt.w}, turns, always)
 			if tt.disk != "" {
 				slowDisk(t, dir, tt.disk)
 			}
-			g, err := cgroup.Open(dir, false)
-			if err != nil {
-				t.Fatal(err)
+			var groups []*cgroup.Group
+			for _, dir := range []string{dir, filepath.Join(dir, turns), filepath.Join(dir, turns, always)} {
+				g, err := cgroup.Open(dir, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				groups = append(groups, g)
 			}
-			share := func(turn time.Duration) float64 {
-				from, to := watch(t, g, 4*time.Second, turn)
-				return to.Stalled(from)
-			}
-			// How much it waits varies, so what the kernel shows when left alone is taken before and after.
-			unread, always, got := share(0), share(time.Hour), share(meter.Turn(meter.DefaultConfig().Horizon))
-			unread = (unread + share(0)) / 2
+			from, to := watch(t, 8*time.Second, groups, []time.Duration{0, meter.Turn(meter.DefaultConfig().Horizon), time.Hour})
+			unread, got := to[0].Stalled(from[0]), to[1].Stalled(from[1])
 			t.Logf("waits %.2f%% of the time; %.2f%% if the kernel is not asked in between, %.2f%% if it is at every poll",
-				100*got, 100*unread, 100*always)
-			if want := tt.lo * map[bool]float64{false: 1, true: unread}[tt.unread]; got < want {
-				t.Errorf("want at least %.2f%%", 100*want)
+				100*got, 100*unread, 100*to[2].Stalled(from[2]))
+			of := map[bool]float64{false: 1, true: unread}[tt.unread]
+			if lo, hi := tt.lo*of, cmp.Or(tt.hi*of, 1); got < lo || got > hi {
+				t.Errorf("want %.2f%% to %.2f%%", 100*lo, 100*hi)
 			}
 		})
 	}
@@ -604,7 +630,9 @@ func reread(t *testing.T, g *cgroup.Group, dir string, limit uint64, window time
 	t.Helper()
 	setLimit(t, dir, limit)
 	time.Sleep(window)
-	a, b := watch(t, g, window) // or a thread that waits all the time hardly shows
+	// Polled as in a measurement, or a thread that waits all the time hardly shows.
+	from, to := watch(t, window, []*cgroup.Group{g}, []time.Duration{meter.Turn(config().Horizon)})
+	a, b := from[0], to[0]
 	events, err := os.ReadFile(filepath.Join(dir, "memory.events"))
 	if err != nil {
 		t.Fatal(err)
