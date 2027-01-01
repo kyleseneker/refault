@@ -2,6 +2,8 @@ package agent
 
 import (
 	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/kyleseneker/refault/internal/meter"
 )
 
 var labels = []string{"namespace", "pod", "container"}
@@ -23,7 +25,8 @@ var (
 	cacheDesc = desc("cache_need_bytes",
 		"Page cache that the container uses within a horizon.")
 	resultDesc = desc("result",
-		"Outcome of the last measurement. A constrained container needs more than it has.", "result")
+		"Outcome of the last measurement. A constrained container needs more than it has, but by how much is not known, so "+
+			"its need, cache need and slack are missing.", "result")
 	measuredDesc = desc("measured_timestamp_seconds",
 		"When the last measurement ended.")
 	measuringDesc = desc("measuring",
@@ -76,6 +79,11 @@ func (c *container) collect(ch chan<- prometheus.Metric) {
 	if !c.result.Phase.Done() {
 		return
 	}
+	emit(resultDesc, prometheus.GaugeValue, 1, string(c.result.Phase))
+	emit(measuredDesc, prometheus.GaugeValue, float64(c.result.Finished.Unix()))
+	if c.result.Phase == meter.Constrained {
+		return // what it has is not what it needs, and would pass for that in Prometheus long after the container is gone
+	}
 	emit(needDesc, prometheus.GaugeValue, float64(c.result.Need(s)))
 	emit(slackDesc, prometheus.GaugeValue, float64(c.result.Slack.Total()))
 	emit(slackPartDesc, prometheus.GaugeValue, float64(c.result.Slack.Mapped), "mapped")
@@ -85,6 +93,4 @@ func (c *container) collect(ch chan<- prometheus.Metric) {
 		emit(burstDesc, prometheus.GaugeValue, float64(c.result.Burst))
 	}
 	emit(cacheDesc, prometheus.GaugeValue, float64(c.result.Cache))
-	emit(resultDesc, prometheus.GaugeValue, 1, string(c.result.Phase))
-	emit(measuredDesc, prometheus.GaugeValue, float64(c.result.Finished.Unix()))
 }

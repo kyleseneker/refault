@@ -57,15 +57,19 @@ first soon and later once an hour. To size from the figures, take the highest ov
 
 ```promql
 max by (namespace, pod, container) (max_over_time(refault_container_need_bytes[7d])) * 1.15
-  unless on (namespace, pod, container) refault_container_result{result="constrained"}
+  unless on (namespace, pod, container) (
+    max_over_time(refault_container_result{result="constrained"}[7d])
+    unless on (namespace, pod, container) refault_container_result{result!="constrained"})
 ```
 
-This leaves out a container that was short of memory when last measured. Its need is above what it uses, but by how much
-is not known until its limit is raised. `unsettled` figures do count, and can make the result too high.
+This leaves out a container that was short of memory at some time in those seven days, unless it has another result by
+now. It needs more than it had, but by how much is not known until it has been measured with a higher limit. Even then
+it is left out while it has no result, because its pod is gone or the agent has restarted. `unsettled` figures do count,
+and can make the result too high.
 
 | Metric | Meaning |
 |---|---|
-| `refault_container_need_bytes` | What the container needs: its fixed memory now and its measured cache |
+| `refault_container_need_bytes` | What the container needs: its fixed memory now and its measured cache. Missing if it is `constrained` |
 | `refault_container_need_slack_bytes` | Part of the need that could not be tested. The true need may be lower by up to this |
 | `refault_container_need_slack_part_bytes` | The same by `part`: `mapped` for mapped files that no eviction reached, `new` for new data that has not had its turn, `room` for a burst that has come and gone |
 | `refault_container_result` | `settled`, `unsettled` (the need is a high estimate) or `constrained` (the container needs more than it has) |

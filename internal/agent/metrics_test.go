@@ -53,6 +53,11 @@ func TestCollect(t *testing.T) {
 				"need_bytes": "1.048576e+08", "need_slack_bytes": "4", "suggested_burst_bytes": "8",
 				"need_slack_part_bytes/mapped": "4", "need_slack_part_bytes/new": "0", "need_slack_part_bytes/room": "0", "cache_need_bytes": "5.24288e+07",
 				"result/settled": "1", "measured_timestamp_seconds": "1.7e+09"}},
+		{name: "short of memory", group: &group{cache: 100 * mib},
+			result: meter.Status{Phase: meter.Constrained, Cache: 100 * mib, Finished: ended},
+			want: map[string]string{"measuring": "0", "usage_bytes": "1.572864e+08", "fixed_bytes": "5.24288e+07",
+				"working_set_bytes": "5.24288e+07", "evicted_bytes_total": "1000", "returned_bytes_total": "500",
+				"result/constrained": "1", "measured_timestamp_seconds": "1.7e+09"}},
 		{name: "after the container has ended", group: &group{err: errors.New("gone")}},
 	}
 	for _, tt := range tests {
