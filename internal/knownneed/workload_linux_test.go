@@ -280,26 +280,30 @@ func watch(t *testing.T, g *cgroup.Group, d time.Duration, turn ...time.Duration
 	return a, read(t, g)
 }
 
-// TestPoll checks that the waits of a thread show: of one that always waits, though it moves between CPUs, and of one
-// that waits a little at a time, though its CPU then has next to nothing to do. Neither shows in the other's way.
+// TestPoll checks that the waits of a thread show, whichever way the kernel hides them, when polled as a measurement
+// with the default horizon polls.
 func TestPoll(t *testing.T) {
 	kernelTest(t)
-	always, little := Workload{Waiting: 1}, Workload{Waiting: 0.03, Pinned: true}
+	var tick unix.Timespec // of the kernel's clock, which is as fine as its coarse clocks are
+	if err := unix.ClockGetres(unix.CLOCK_MONOTONIC_COARSE, &tick); err != nil {
+		t.Fatal(err)
+	}
+	// So little that its CPU has something to do for six tenths of a tick between two polls.
+	little := 0.6 * float64(tick.Nano()) / float64(cgroup.PollEvery)
 	tests := []struct {
-		name string
-		w    Workload
-		disk string          // limit on what the disk reads for it in a second, as in io.max; none when empty
-		turn []time.Duration // that of a measurement when empty
-		lo   float64         // share of the time
+		name   string
+		w      Workload
+		disk   string  // limit on what the disk reads for it in a second, as in io.max; none when empty
+		lo     float64 // share of the time
+		unread bool    // or of what shows when the kernel is not asked in between
 	}{
-		// For comparison: the more CPUs there are, the less shows.
-		{name: "always waits, never read", w: always, disk: "riops=120", turn: []time.Duration{0}},
-		{name: "always waits", w: always, disk: "riops=120", lo: 0.7},
-		// For comparison: the slower the kernel's clock ticks, the less shows. Of a thread that waits this little, nothing does.
-		{name: "waits a little, always read", w: little, turn: []time.Duration{time.Hour}},
-		{name: "waits a little", w: little, lo: 0.01},
+		// It moves between CPUs, and shows as less the longer the kernel is not asked: the more CPUs, the less.
+		{name: "always waits", w: Workload{Waiting: 1}, disk: "riops=120", lo: 0.7},
+		// Its CPU counts by whole ticks, so it shows as less the more often the kernel is asked: the slower the clock, the
+		// less. Left alone, the kernel shows all of a thread that stays on its CPU.
+		{name: "waits a little", w: Workload{Waiting: little, Pinned: true}, lo: 0.5, unread: true},
 		// For comparison: both at once is more than the kernel can show.
-		{name: "waits a little, on any CPU", w: Workload{Waiting: 0.03}},
+		{name: "waits a little, on any CPU", w: Workload{Waiting: little}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -312,15 +316,17 @@ func TestPoll(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			from, to := watch(t, g, 5*time.Second, tt.turn...)
-			share := func(a, b cgroup.Stall) float64 {
-				return 100 * (b.IO - a.IO).Seconds() / max(b.Over-a.Over, 1).Seconds()
+			share := func(turn time.Duration) float64 {
+				from, to := watch(t, g, 4*time.Second, turn)
+				return to.Stalled(from)
 			}
-			t.Logf("waits %.2f%% of the time: %.2f%% of the %s in which that was read often, %.2f%% of the %s in which it was not",
-				100*to.Stalled(from), share(from.Often, to.Often), (to.Often.Over - from.Often.Over).Round(time.Millisecond),
-				share(from.Seldom, to.Seldom), (to.Seldom.Over - from.Seldom.Over).Round(time.Millisecond))
-			if got := to.Stalled(from); got < tt.lo {
-				t.Errorf("want at least %.0f%%", 100*tt.lo)
+			// How much it waits varies, so what the kernel shows when left alone is taken before and after.
+			unread, always, got := share(0), share(time.Hour), share(meter.Turn(meter.DefaultConfig().Horizon))
+			unread = (unread + share(0)) / 2
+			t.Logf("waits %.2f%% of the time; %.2f%% if the kernel is not asked in between, %.2f%% if it is at every poll",
+				100*got, 100*unread, 100*always)
+			if want := tt.lo * map[bool]float64{false: 1, true: unread}[tt.unread]; got < want {
+				t.Errorf("want at least %.2f%%", 100*want)
 			}
 		})
 	}
