@@ -25,7 +25,10 @@ true need, each re-read more than 5 MiB/s. True need is heap, hot data and about
 what refault could not test: the need may be lower by up to that. It varies from run to run. `make test-kernel` repeats
 the measurement on your kernel in under ten minutes. On x86 with Linux 7.0 the needs were within 2 MiB of these,
 except 227 to 251 for the random reads, 168 to 180 for the stream, 165 to 171 for the log and 176 to 212 for the bursts.
-The 227 was too low. It came from a run on a slow disk, in which the test had turned off refault's limit on stalls.
+The 227 was too low: it found 74 of the 100 MiB of cache in use. Some later runs found as little. In those that were
+traced, the kernel had evicted far more in a round than it was asked to, and refault settled while the container was
+still reading that back. Now it goes on until the cache is at rest. In 80 runs each with the multi-generational LRU, the
+lowest found 74 before that change and 88 after it.
 
 ## Real applications
 

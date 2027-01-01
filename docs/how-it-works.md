@@ -42,9 +42,10 @@ uncertain as a whole.
 
 ## When the agent measures
 
-The agent measures labelled pods every hour, at most four containers per node at once. It stops while the node itself is
-short of memory: while tasks wait for memory more than 10% of the time and the node reclaims some. Tasks that wait
-because their own container is at its limit do not count, unless the node reclaims memory as well.
+The agent measures each container of a labelled pod again an hour after the last time, at most four per node at once. It
+stops while the node itself is short of memory: while tasks wait for memory more than 10% of the time and the node
+reclaims some. Tasks that wait because their own container is at its limit do not count, unless the node reclaims memory
+as well.
 
 A container under a steady load takes about eleven horizons, so with the defaults a node gets through some twenty
 containers an hour. With more, each has to wait longer for its turn. The chart's `parallel` changes how many are measured
@@ -67,7 +68,7 @@ fast while measured as unmeasured instances beside it. The 95th percentile of Po
 
 A round stops evicting once tasks have waited for memory or IO for 5% more of the time than before, whoever causes it.
 It then counts only for the part that it got to test. A wait does not show while another task waits anyway, so if some
-task already waits half of the time, what shows counts double. To see such waits, refault uses about 0.6% of a CPU for
+task already waits half of the time, what shows counts double. To see such waits, refault uses about 0.2% of a CPU for
 each container that it is measuring. It never changes a limit, never kills anything and never asks for heap to be
 swapped out.
 

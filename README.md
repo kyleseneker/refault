@@ -3,8 +3,8 @@
 [![CI](https://github.com/kyleseneker/refault/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kyleseneker/refault/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
-refault measures how much memory a Kubernetes pod needs. It takes a little of the pod's page cache away and counts what
-the pod reads back. The kernel calls data that comes back a refault.
+refault measures how much memory a Kubernetes pod needs. It takes some of the pod's page cache away and counts what the
+pod reads back. The kernel calls data that comes back a refault.
 
 Kubernetes sizes and evicts pods by the *working set*: memory in use minus `inactive_file`. That figure depends on how
 a process reads its files and on the kernel's page-reclaim code, not only on what the process needs. Some pods that need
@@ -25,8 +25,10 @@ Under a steady load, refault's figure plus 15% also worked as the memory limit o
 
 ## Install
 
-The nodes need Linux 5.19 with cgroup v2 and pressure accounting, and Linux 6.11 if they have swap. Some distributions,
-such as CentOS Stream 9 and 10, have pressure accounting off unless the kernel boots with `psi=1`.
+The nodes need cgroup v2 with `memory.reclaim`, and pressure accounting. `memory.reclaim` came with Linux 5.19. RHEL 9.2
+has it in its 5.14 too, but Ubuntu 22.04 does not in its 5.15. No measurement on a kernel before 6.15 has been tested.
+Nodes with swap need Linux 6.11. Some distributions, such as CentOS Stream 9 and 10, have pressure accounting off unless
+the kernel boots with `psi=1`.
 
 ```console
 $ helm install refault oci://ghcr.io/kyleseneker/charts/refault --namespace refault --create-namespace
@@ -43,8 +45,9 @@ The agent mounts the node's cgroup hierarchy. If your cluster enforces
 level allows that, so label the namespace `refault` with `pod-security.kubernetes.io/enforce=privileged`. The plain
 manifest does so itself.
 
-[values.yaml](charts/refault/values.yaml) lists the settings. The agent runs on every node, as root but without
-capabilities, and writes only to `memory.reclaim`. [SECURITY.md](SECURITY.md) says what it may do.
+[values.yaml](charts/refault/values.yaml) lists the settings. The agent runs on every Linux node that has no taints, and
+on others if you set `tolerations`. It is root but without capabilities, and writes only to `memory.reclaim`.
+[SECURITY.md](SECURITY.md) says what it may do.
 
 ## Measure pods
 
@@ -52,8 +55,8 @@ capabilities, and writes only to `memory.reclaim`. [SECURITY.md](SECURITY.md) sa
 $ kubectl label pod my-pod refault/measure=true
 ```
 
-The first measurement begins five minutes after the start of a container and takes 2 to 40 minutes. More follow, at
-first soon and later once an hour. To size from the figures, take the highest over time:
+The first measurement begins five minutes after the start of a container and takes 1 to 40 minutes. More follow, at
+first soon and later an hour apart. To size from the figures, take the highest over time:
 
 ```promql
 max by (namespace, pod, container) (max_over_time(refault_container_need_bytes[7d])) * 1.15
@@ -88,7 +91,7 @@ $ curl -fsSL https://github.com/kyleseneker/refault/releases/latest/download/ref
 $ sudo ./refault measure /sys/fs/cgroup/system.slice/postgresql.service
 ```
 
-It takes 2 to 40 minutes. `-horizon 10s` is faster and counts anything unused for 10 seconds, instead of a minute, as
+It takes 1 to 40 minutes. `-horizon 10s` is faster and counts anything unused for 10 seconds, instead of a minute, as
 not needed. `-json` prints bytes for scripts.
 
 ## Documentation

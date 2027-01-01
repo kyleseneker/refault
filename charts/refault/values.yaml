@@ -7,13 +7,13 @@ imagePullSecrets: []
 # What to measure and how. `refault agent -h` explains these flags and lists the others, which go into extraArgs.
 selector: refault/measure=true # label selector of the pods to measure
 horizon: 1m # how long memory may sit unused before it counts as not needed
-every: 1h # most time between two measurements of a container
+every: 1h # pause between two measurements of a container, which is shorter after its start
 parallel: 4 # containers per node under measurement at once
 extraArgs: []
 
 serviceAccount:
   create: true
-  name: "" # the release's name when empty
+  name: "" # that of the DaemonSet when empty, or "default" if none is created
   annotations: {}
 
 podLabels: {}
@@ -34,6 +34,6 @@ resources:
 
 nodeSelector:
   kubernetes.io/os: linux
-tolerations: []
+tolerations: [] # without any, no agent runs on nodes with taints, such as those of most control planes
 affinity: {}
 priorityClassName: ""
