@@ -511,9 +511,14 @@ func TestMeasuredNeed(t *testing.T) {
 					t.Fatal(err)
 				}
 				t.Logf("with a burst of %d MiB: %s, cache %d, slack %+v, returned %d MiB", cfg.Burst/mib, again.Phase, again.Cache/mib, again.Slack, again.Returned/mib)
-				if again.Slack.Mapped > 0 || int(again.Cache/mib) > uses*13/10 {
+				if again.Phase != meter.Settled || again.Slack.Mapped > 0 {
 					wrong = append(wrong, "the burst that it suggests does not reach the mapped files")
 				}
+				if cache := int(again.Cache / mib); cache < tt.lo || cache > uses*13/10 {
+					wrong = append(wrong, fmt.Sprintf("with the burst that it suggests: cache need = %d MiB, want %d to %d", cache, tt.lo, uses*13/10))
+				}
+				after = read(t, g)
+				need = again.Need(after) // the better figure, so that is the one to use as a limit
 			}
 			if tt.burst == 0 && tt.disk == "" { // on a slow disk that others wait for, a limit that is too low does not show
 				refill(t, g, max(w.RandomPeriod, cfg.Horizon))
