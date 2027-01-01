@@ -378,6 +378,25 @@ func TestStep(t *testing.T) {
 		{name: "a kernel that evicts more than a slow disk brings back in five", sizes: map[time.Duration]int{s: 900},
 			setup: func(k *sim, c *Config) { k.over, k.rate, c.Confirm = 499, 1, 1 },
 			want:  Unsettled, lo: 900, hi: 900, returned: 320},
+		// With short horizons, because no disk here reads less than a mebibyte per second.
+		{name: "a kernel that evicts most of a small cache, on a slow disk", sizes: map[time.Duration]int{s: 8},
+			setup: func(k *sim, c *Config) { k.over, k.rate, c.Horizon = 7, 1, 3*s },
+			want:  Unsettled, lo: 8, hi: 8, returned: 20},
+		{name: "a kernel that evicts all of a large cache, on a slow disk", sizes: map[time.Duration]int{s: 200},
+			setup: func(k *sim, c *Config) { k.surges, k.rate, c.Horizon = map[time.Duration]int{3 * s: 200}, 1, 2*s },
+			want:  Unsettled, lo: 200, hi: 200, returned: 200},
+		{name: "a kernel that evicts all of a cache in every round, on a slow disk", sizes: map[time.Duration]int{s: 20},
+			setup: func(k *sim, c *Config) { k.over, k.rate, c.Horizon = 200, 1, s },
+			want:  Unsettled, lo: 20, hi: 20, returned: 100},
+		{name: "a kernel that evicts more than a slow disk brings back before the last round", sizes: map[time.Duration]int{7 * s: 1000},
+			setup: func(k *sim, c *Config) { k.surges, k.rate, c.Horizon = map[time.Duration]int{16 * s: 1000}, 1, 15*s },
+			want:  Unsettled, lo: 1000, hi: 1000, returned: 500},
+		{name: "other jobs keep the disk busy at the end of the only round", sizes: map[time.Duration]int{0: 100, s: 100},
+			setup: func(k *sim, c *Config) { k.busy, c.Horizon, c.MaxRounds = time.Minute, 48*s, 1 },
+			want:  Unsettled, lo: 180, hi: 180},
+		{name: "a kernel that evicts more than asked while other jobs cut the only round short", sizes: map[time.Duration]int{0: 100, s: 100},
+			setup: func(k *sim, c *Config) { k.over, k.busy, k.busyFor, c.MaxRounds = 50, 30*s, 0.4, 1 },
+			want:  Unsettled, lo: 200, hi: 200},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -408,6 +427,112 @@ func TestStep(t *testing.T) {
 				if again := k.measure(t, cfg); again.Phase != Settled || again.Slack.Mapped > 0 || again.Burst > 0 {
 					t.Errorf("with the burst that it suggests: %+v", again)
 				}
+			}
+		})
+	}
+}
+
+// TestRefilling has less come back in a horizon than the mebibyte that a chunk of sim has.
+func TestRefilling(t *testing.T) {
+	const kib = 1 << 10
+	tests := []struct {
+		name     string
+		round    bool    // the kernel has taken all but a mebibyte of ten in the first round, and not before the start
+		early    uint64  // bytes read back within half a horizon
+		back     uint64  // and per horizon since the eviction
+		waiting  float64 // share of the time since then that tasks wait
+		stops    int     // after how many horizons; never when zero
+		budget   float64 // the default when zero
+		want     Phase
+		horizons int    // until then
+		cache    uint64 // MiB, once done
+	}{
+		{name: "nothing comes back", want: Settled, horizons: 1, cache: 1},
+		{name: "tasks wait for something else", back: 4 * kib, waiting: 0.95, want: Settled, horizons: 1, cache: 1},
+		{name: "tasks wait half of the time", back: 200 * kib, waiting: 0.5, want: Settled, horizons: 1, cache: 1},
+		{name: "tasks wait nearly all of the time for what comes back", back: 200 * kib, waiting: 0.95, want: Unsettled, horizons: 1, cache: 1},
+		{name: "the same, and stalls do not matter", back: 200 * kib, waiting: 0.95, budget: 1, want: Settled, horizons: 1, cache: 1},
+		{name: "nothing comes back after a round", round: true, want: Settled, horizons: 1, cache: 1},
+		{name: "data comes back after a round and no task waits", round: true, back: 100 * kib, want: Settled, horizons: 1, cache: 1},
+		{name: "tasks wait for something else after a round", round: true, back: 4 * kib, waiting: 0.5, want: Settled, horizons: 5, cache: 1},
+		{name: "data in use is soon back after a round and tasks wait for something else", round: true, early: 500 * kib, waiting: 0.5, want: Settled, horizons: 5, cache: 1},
+		{name: "tasks wait after a round for what comes back", round: true, back: 100 * kib, waiting: 0.5, want: Unsettled, horizons: 5, cache: 10},
+		{name: "tasks wait after a round until all is back", round: true, back: 200 * kib, waiting: 0.5, stops: 2, want: Settled, horizons: 2, cache: 1},
+		{name: "tasks wait after a round, and stalls do not matter", round: true, back: 100 * kib, waiting: 0.5, budget: 1, want: Settled, horizons: 1, cache: 1},
+		{name: "enough comes back for another round", round: true, back: 1000 * kib, waiting: 0.5, want: Evict, horizons: 3},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.StallBudget = cmp.Or(tt.budget, cfg.StallBudget)
+			m, h := New(cfg), cfg.Horizon
+			taken, since, rounds := uint64(9*mib), time.Duration(0), 1 // since the kernel has taken them
+			if tt.round {
+				taken, rounds = 0, 2
+			}
+			sample := func(now time.Duration) cgroup.Sample {
+				back := tt.back * uint64(since/s) / uint64(h/s)
+				if since >= h/2 {
+					back += tt.early
+				}
+				cache, waited := 10*mib-taken+back, since
+				if tt.stops > 0 {
+					waited = min(since, time.Duration(tt.stops)*h)
+				}
+				return cgroup.Sample{
+					Time: time.Unix(1000, 0).Add(now), Current: cache, File: cache, Refaulted: back, Evicted: taken,
+					Often: cgroup.Stall{IO: time.Duration(tt.waiting * float64(waited)), Over: now},
+				}
+			}
+			for now := time.Duration(0); ; now += s {
+				n := m.Step(sample(now))
+				if got := m.Status(); got.Phase.Done() || got.Rounds == rounds {
+					if horizons := int(since / h); got.Phase != tt.want || horizons != tt.horizons || got.Cache/mib != tt.cache {
+						t.Errorf("%s at %d MiB after %d horizons, want %s at %d after %d", got.Phase, got.Cache/mib, horizons, tt.want, tt.cache, tt.horizons)
+					}
+					return
+				}
+				if n > 0 {
+					taken = 9 * mib
+					m.Reclaimed(sample(now))
+				}
+				if taken > 0 {
+					since += s
+				}
+			}
+		})
+	}
+}
+
+func TestSlowed(t *testing.T) {
+	tests := []struct {
+		name      string
+		overspent bool
+		tookMore  bool
+		waiting   float64 // share of the time that tasks wait at the end of the round
+		left      uint64  // MiB of 100
+		uncut     uint64  // MiB
+		small     bool    // the next round
+	}{
+		{name: "nothing of the kind", left: 90},
+		{name: "stalls cut it short", overspent: true, left: 90, uncut: 100, small: true},
+		{name: "tasks wait at the end", waiting: 0.5, left: 90},
+		{name: "tasks wait and the kernel took far more", tookMore: true, waiting: 0.5, left: 50, uncut: 100},
+		{name: "no task waits and the kernel took far more", tookMore: true, left: 50},
+		{name: "tasks wait and too little is left", waiting: 0.5, left: 3, uncut: 100},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := New(DefaultConfig())
+			at := func(d time.Duration, cache uint64) cgroup.Sample {
+				stall := cgroup.Stall{IO: time.Duration(tt.waiting * float64(d)), Over: d}
+				return cgroup.Sample{Time: time.Unix(1000, 0).Add(d), Current: cache * mib, File: cache * mib, Often: stall}
+			}
+			m.round, m.overspent, m.status.Phase = at(0, 100), tt.overspent, Watch
+			now := at(time.Minute, tt.left)
+			m.recent = []cgroup.Sample{m.round, now}
+			if m.slowed(now, tt.tookMore); m.uncut != tt.uncut*mib || (m.step == m.cfg.MinStep) != tt.small {
+				t.Errorf("no less than %d MiB, next step %.2f; want %d, small %t", m.uncut/mib, m.step, tt.uncut, tt.small)
 			}
 		})
 	}

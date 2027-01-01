@@ -43,7 +43,8 @@
   disk that reads 128 KiB/s, the need came out at 173 with either flag. With the defaults the measurement ended
   `unsettled` at 200.
 - A container whose tasks wait for the disk most of the time even before it is measured often ends `unsettled`, with a
-  figure that is too high. Above 90% of the time it always does.
+  figure that is too high. Above 90% of the time it always does if it has 4 MiB of cache or more. If it is still reading
+  back what it lost before the measurement, the figure can also be too low, because it is what is there by then.
 - If that waiting stops during the measurement, the limit on stalls is too generous for the rest of it, and the figure
   may be too low. In 48 runs on a disk limited to 120 reads per second, none was more than 8% too low.
 - The kernel understates how long tasks wait, in two ways, and what helps against one makes the other worse. It
