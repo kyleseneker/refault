@@ -39,7 +39,7 @@ type Workload struct {
 	Stream          int           // new file data that arrives at once every StreamPeriod and is not used again
 	StreamPeriod    time.Duration // a second when zero
 	ReadBack        bool          // read each piece of the stream once after all, when the next one arrives
-	Waiting         float64       // share of the time that a thread waits for the disk, which it reads past the page cache
+	Waiting         float64       // least share of the time that a thread waits for the disk, reading past the page cache
 	Pinned          bool          // stay on one CPU
 	Dir             string        // where its files go
 }
@@ -115,7 +115,8 @@ func (w Workload) wait(ctx context.Context) error {
 		for ctx.Err() == nil {
 			start := time.Now()
 			_, _ = f.ReadAt(block, int64(mrand.IntN(size*mib/page))*page)
-			time.Sleep(time.Duration(float64(time.Since(start)) * (1/w.Waiting - 1)))
+			// Not for long, or one read that the disk is slow with is all that the thread does for a while.
+			time.Sleep(min(time.Duration(float64(time.Since(start))*(1/w.Waiting-1)), slice))
 		}
 	}()
 	return nil
