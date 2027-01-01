@@ -42,7 +42,7 @@ func DefaultConfig() Config {
 }
 
 const (
-	minCache = 4 << 20 // less cache than this is not worth a measurement
+	minCache = 4 << 20 // less cache than this is not worth a round
 	minEvict = 1 << 20
 	// evictPart is the part of a horizon over which a round evicts: a quarter.
 	evictPart = 4
@@ -117,6 +117,7 @@ type Meter struct {
 	last  cgroup.Sample // the latest, from a step or right after a reclaim
 	mark  cgroup.Sample // start of the current phase
 	round cgroup.Sample // start of the current round
+	late  cgroup.Sample // when a round was first found to refill even after its horizon
 
 	step      float64  // share of the cache to evict per round
 	refill    float64  // most to evict on top of that to keep up with new data, as a share of the cache
@@ -134,7 +135,7 @@ type Meter struct {
 	front     uint64   // cache that is not mapped, as judged before the first burst
 	queued    uint64   // the part of front that was new data still waiting for its turn
 	held      []uint64 // cache at the end of each round
-	uncut     uint64   // cache before the first round that stalls cut short
+	uncut     uint64   // most cache before a round that was slowed
 
 	ahead  float64         // bytes to evict until all that was in the cache at the start has been offered; below zero once past it
 	added  float64         // bytes of new data since the start, which queue behind that
@@ -164,7 +165,11 @@ func (m *Meter) Step(s cgroup.Sample) uint64 {
 	m.arrive(s)
 	defer func() { m.last = s }()
 
-	switch waited := m.waited(s); {
+	waited := m.waited(s)
+	if !waited && m.late.Time.IsZero() && m.refilling(s) && s.Time.Sub(m.mark.Time) >= m.cfg.Horizon {
+		m.late = s
+	}
+	switch {
 	case m.status.Phase == Evict:
 		return m.evict(s)
 	case m.status.Phase == Baseline && waited:
@@ -178,11 +183,14 @@ func (m *Meter) Step(s cgroup.Sample) uint64 {
 // waited reports whether the wait that follows the start or an eviction ends with s.
 //
 // That takes a horizon, but longer while what was evicted is still on its way back from a slow disk, if it would pass for
-// cold otherwise: a burst can evict more than the disk reads in a horizon, and the cache of the round that settles a
-// measurement is the result. To wait in every round would make a measurement beside other jobs on the disk very long.
+// cold otherwise: a burst can evict more than the disk reads in a horizon, the cache of the round that settles a
+// measurement is the result, and a cache that is too small for another round ends one. To wait in every round would make
+// a measurement beside other jobs on the disk very long, and so would to wait for a small cache more than once.
 func (m *Meter) waited(s cgroup.Sample) bool {
 	decides := m.status.Phase == Watch && (m.digging || m.bounces+1 >= float64(m.cfg.Confirm))
-	return m.status.Phase != Evict && s.Time.Sub(m.mark.Time) >= m.cfg.Horizon && (!decides || !m.returning(s) || m.tooLong(s))
+	again := !m.late.Time.IsZero() && m.late.Time.Before(m.mark.Time)
+	coming := m.refilling(s) && !again || decides && m.returning(s)
+	return m.status.Phase != Evict && s.Time.Sub(m.mark.Time) >= m.cfg.Horizon && (!coming || m.tooLong(s))
 }
 
 // tooLong reports whether the wait for what a round has evicted is over even if that is still on its way back.
@@ -231,12 +239,13 @@ func (m *Meter) baseline(s cgroup.Sample) {
 	m.added = arrived(m.mark, s)
 	m.inflow = m.added / elapsed
 	m.stall = s.Stalled(m.mark)
+	blind := m.stall > maxStall && m.cfg.StallBudget < 1
 	switch {
 	case short(reread, 1, s):
 		m.finish(Constrained, s)
-	case s.Cache() < minCache && m.most < minCache:
+	case s.Cache() < minCache && m.most < minCache && (!blind || !readBack(m.mark, s)):
 		m.finish(Settled, s)
-	case m.stall > maxStall && m.cfg.StallBudget < 1:
+	case blind:
 		m.finish(Unsettled, s)
 	default:
 		m.begin(s)
@@ -337,7 +346,16 @@ func (m *Meter) returning(s cgroup.Sample) bool {
 	return m.extraStall(m.recent[i], s) > m.cfg.StallBudget
 }
 
-// judge ends a round one horizon after its last eviction, or later if that was a burst and data is still on its way back.
+// refilling reports whether the cache may be too small for another round only because tasks still wait for what this one
+// has taken. The kernel can take far more than it is asked to, and another round would find nothing to take.
+func (m *Meter) refilling(s cgroup.Sample) bool {
+	return m.status.Phase == Watch && s.Cache() < minCache && m.returning(s)
+}
+
+// readBack reports whether the kernel has read back more from a to b than a stray fault makes it read.
+func readBack(a, b cgroup.Sample) bool { return b.Refaulted-a.Refaulted > readahead }
+
+// judge ends a round one horizon after its last eviction, or later if data is still on its way back.
 func (m *Meter) judge(s cgroup.Sample) {
 	elapsed := s.Time.Sub(m.round.Time).Seconds()
 	evicted, returned := m.charge(s)
@@ -391,11 +409,20 @@ func (m *Meter) judge(s cgroup.Sample) {
 	default:
 		m.progressed(share)
 	}
+	m.slowed(s, evicted > 2*float64(m.asked))
+	m.next(s)
+}
+
+// slowed makes the next round small if stalls cut this one short. Such a round may have taken data in use. So may one that
+// ends while tasks still wait, if the kernel took far more than it was asked to or left too little for another round. The
+// cache from before is then the least to report without a result.
+func (m *Meter) slowed(s cgroup.Sample, tookMore bool) {
 	if m.overspent {
 		m.step = m.cfg.MinStep
+	}
+	if m.overspent || tookMore && m.returning(s) || m.refilling(s) {
 		m.uncut = max(m.uncut, m.round.Cache())
 	}
-	m.next(s)
 }
 
 // bounced notes a round in which most of what was evicted returned, through a mapping or not. The little that a round
@@ -421,9 +448,7 @@ func (m *Meter) progressed(share float64) {
 func (m *Meter) next(s cgroup.Sample) {
 	last := m.status.Rounds >= m.cfg.MaxRounds
 	switch settled := m.bounces >= float64(m.cfg.Confirm) && m.atRest(s) || s.Cache() < minCache; {
-	case m.tooLong(s) && m.returning(s) && (!m.digging || !m.overspent):
-		// What this round has evicted is still on its way back, unless it was a burst that stalls have prevented. Another
-		// round would do no better.
+	case m.unfinished(s):
 		m.unsettled(s)
 	case settled && !last && !m.missed && m.hidden(s) > 0 && front(s) <= m.cfg.Burst:
 		m.dig(s)
@@ -434,6 +459,15 @@ func (m *Meter) next(s cgroup.Sample) {
 	default:
 		m.begin(s)
 	}
+}
+
+// unfinished reports whether what this round has evicted is still on its way back after the longest wait, so that another
+// round would do no better. For a small cache a horizon is enough if the measurement has already had that wait.
+func (m *Meter) unfinished(s cgroup.Sample) bool {
+	if s.Cache() < minCache {
+		return m.refilling(s) && readBack(m.late, s) // if next to nothing came back late, tasks wait for something else
+	}
+	return m.tooLong(s) && m.returning(s) && (!m.digging || !m.overspent) // stalls can prevent a burst
 }
 
 // atRest reports whether the cache is about as large as before this round. The kernel can take far more than it is asked

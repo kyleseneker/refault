@@ -27,6 +27,10 @@ cache at the end of the last round is the result.
 If tasks still wait after those five horizons, what is missing may be in use and only slow to come back. The measurement
 then ends `unsettled`, with all of the cache from before as needed.
 
+Less than 4 MiB of cache is not worth another round. If a round leaves that little while tasks wait, refault waits for
+five horizons as well, but for this reason only once per measurement. It judges later rounds after one horizon. If next
+to nothing has come back since that wait began, tasks wait for something else, and what is there is the result.
+
 New data, such as a log, refills the cache as refault evicts. A round therefore evicts as much as came in lately on top
 of its share. If that was not enough and the cache did not shrink, the round says nothing: refault does not count it and
 evicts more. New data also queues for eviction behind older data. What arrives during a measurement and may not have had
