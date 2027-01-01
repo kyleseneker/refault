@@ -46,9 +46,10 @@
   between them shows as less: the longer ago, the less. And it counts a CPU by the whole ticks of its clock for which
   the CPU had a task of the container, so of a CPU that had one for less than a tick since then, nothing shows: the
   shorter ago and the slower the clock, the less. refault asks 50 times a second for a fifth of a second, then not at
-  all for as long, and goes by whichever shows more.
+  all for as long, and goes by whichever shows more. Each way sees half of the time, so waiting that is uneven can show
+  as less than it is, or as up to twice as much.
   - A thread that always waited for the disk and could use 7 CPUs showed as 93 to 97%. Asked only at the start and the
-    end, the kernel showed 22 to 26%.
+    end, the kernel showed 22 to 29%.
   - On Amazon Linux 2023, whose clock ticks 100 times a second, threads that had a CPU to themselves and waited for a
     part of the time showed as 2.7 to 24.6%. Asked only at the start and the end, the kernel showed 3.2 to 24.5% for
     them, and asked 50 times a second all the time, 0.5% at most.
