@@ -94,25 +94,35 @@ done
 kubectl -n refault logs ds/refault
 
 bad=0
-# check <pod> <result> <least> <most>
+# check <pod> <least> <most>
 check() {
 	need=$(value refault_container_need_bytes "$1") got=$(result "$1")
-	echo "$1: ${got:-no result}, need ${need:-unknown} MiB, want $2, $3 to $4"
-	[ "$got" = "$2" ] && [ "$need" -ge "$3" ] && [ "$need" -le "$4" ] || bad=1
+	echo "$1: ${got:-no result}, need ${need:-unknown} MiB, want settled, $2 to $3"
+	[ "$got" = settled ] && [ "$need" -ge "$2" ] && [ "$need" -le "$3" ] || bad=1
 }
-check read settled 148 175
-check mapped settled 148 175
-check file-in-memory settled 348 375
-check constrained constrained 90 110
+check read 148 175
+check mapped 148 175
+check file-in-memory 348 375
+need=$(value refault_container_need_bytes constrained) got=$(result constrained)
+echo "constrained: ${got:-no result}, need ${need:-unknown}, want constrained, unknown"
+[ "$got" = constrained ] && [ -z "$need" ] || bad=1
 
-# In Prometheus the figures have to carry the names of the pods that were measured. Then the query leaves out the one that
-# is constrained, and no other.
-for _ in $(seq 36); do
-	[ "$(query 'count(refault_container_result)' | jq -r '.data.result[0].value[1]')" = 4 ] && break
-	sleep 5
-done
+# In Prometheus the figures have to carry the names of the pods that were measured. Then the query leaves out the one
+# that is constrained, and no other, also once that pod is gone. As that one has no need, whether the query leaves out
+# anything shows only when it is asked for a figure that every pod has.
 sizing=$(awk '/promql$/ {on = 1; next} on && length == 3 {exit} on' README.md) # up to the end of the code block
-sized=$(query "$sizing" | jq -r '[.data.result[].metric.pod] | sort | join(" ")')
-echo "sized by the README's query: ${sized:-nothing}, want file-in-memory mapped read"
-[ "$sized" = "file-in-memory mapped read" ] || bad=1
+for pods in 4 3; do
+	[ "$pods" = 4 ] || kubectl delete pod constrained --grace-period 1
+	for _ in $(seq 36); do
+		results=$(query 'count(refault_container_result)' | jq -r '.data.result[0].value[1]')
+		[ "$results" = "$pods" ] && break
+		sleep 5
+	done
+	for figure in need usage; do
+		sized=$(query "$(echo "$sizing" | sed "s/_need_bytes/_${figure}_bytes/")" |
+			jq -r '[.data.result[].metric.pod] | sort | join(" ")')
+		echo "README's query for the $figure, $results of $pods results: ${sized:-nothing}, want file-in-memory mapped read"
+		[ "$results" = "$pods" ] && [ "$sized" = "file-in-memory mapped read" ] || bad=1
+	done
+done
 exit $bad
