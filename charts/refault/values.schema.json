@@ -1,0 +1,77 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "definitions": {
+    "duration": {
+      "type": "string",
+      "pattern": "^([0-9]+(\\.[0-9]+)?(ms|s|m|h))+$"
+    },
+    "strings": {
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    }
+  },
+  "properties": {
+    "global": { "type": "object" },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "repository": { "type": "string", "minLength": 1 },
+        "tag": { "type": "string" },
+        "pullPolicy": { "enum": ["Always", "IfNotPresent", "Never"] }
+      }
+    },
+    "imagePullSecrets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "selector": { "type": "string" },
+    "horizon": { "$ref": "#/definitions/duration" },
+    "every": { "$ref": "#/definitions/duration" },
+    "parallel": { "type": "integer", "minimum": 1 },
+    "extraArgs": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "serviceAccount": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "create": { "type": "boolean" },
+        "name": { "type": "string" },
+        "annotations": { "$ref": "#/definitions/strings" }
+      }
+    },
+    "podLabels": { "$ref": "#/definitions/strings" },
+    "podAnnotations": { "$ref": "#/definitions/strings" },
+    "podMonitor": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "labels": { "$ref": "#/definitions/strings" },
+        "interval": {
+          "type": "string",
+          "pattern": "^$|^([0-9]+(ms|s|m|h|d|w|y))+$"
+        }
+      }
+    },
+    "resources": { "type": "object" },
+    "nodeSelector": { "$ref": "#/definitions/strings" },
+    "tolerations": {
+      "type": "array",
+      "items": { "type": "object" }
+    },
+    "affinity": { "type": "object" },
+    "priorityClassName": { "type": "string" }
+  }
+}
