@@ -9,7 +9,9 @@
 3. If little came back, the evicted data was cold. Evict more. If most came back, evict less.
 4. After three rounds in a row in which most came back, the cache that is left is what the container uses. If the last
    round changed its size by more than a tenth, go on until it is at rest: the kernel may have taken far more than it was
-   asked to, and not all of that is back yet.
+   asked to, and not all of that is back yet. If new data had piled up, a round that took no more than that does not end
+   the row, as long as the cache is only back to about its smallest size. The multi-generational LRU before Linux 6.10
+   evicts such data in one round of three or so, and a container that streams would seldom get three in a row.
 
 The need is that cache plus everything the kernel cannot take back without swap: heap, shared memory and its own
 structures. Unused heap counts as needed, because a limit that ignores it gets the container killed.
