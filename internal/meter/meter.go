@@ -120,19 +120,23 @@ type Meter struct {
 	round cgroup.Sample // start of the current round
 	late  cgroup.Sample // when a round was first found to refill even after its horizon
 
-	step      float64  // share of the cache to evict per round
-	refill    float64  // most to evict on top of that to keep up with new data, as a share of the cache
-	target    uint64   // bytes to evict this round
-	asked     uint64   // bytes asked for this round
-	behind    bool     // the target is too low to keep up with new data
-	digging   bool     // this round is a burst
-	overspent bool     // this round went over the stall budget
-	regrown   uint64   // bytes that were mapped again this round
-	taken     uint64   // bytes that were evicted this round, but not while refault evicted
-	bounces   float64  // bounces in a row, of which those that stalls cut short count for less
-	agreed    float64  // the same, but a round that took no more than what had piled up does not end the row
-	mapped    bool     // mapped data was among what returned in those
-	dug       bool     // a burst has found nothing cold
+	step      float64 // share of the cache to evict per round
+	refill    float64 // most to evict on top of that to keep up with new data, as a share of the cache
+	target    uint64  // bytes to evict this round
+	asked     uint64  // bytes asked for this round
+	behind    bool    // the target is too low to keep up with new data
+	digging   bool    // this round is a burst
+	overspent bool    // this round went over the stall budget
+	regrown   uint64  // bytes that were mapped again this round
+	taken     uint64  // bytes that were evicted this round, but not while refault evicted
+	bounces   float64 // bounces in a row, of which those that stalls cut short count for less
+	agreed    float64 // the same, but a round that took no more than what had piled up does not end the row
+	mapped    bool    // mapped data was among what returned in those
+	dug       bool    // a burst has found nothing cold
+	proven    float64
+	gone      float64
+	checking  bool
+	checked   bool
 	missed    bool     // the last burst has evicted no mapped data
 	front     uint64   // cache that is not mapped, as judged before the first burst
 	queued    uint64   // the part of front that was new data still waiting for its turn
@@ -265,7 +269,7 @@ func (m *Meter) begin(s cgroup.Sample) {
 	m.status.Phase = Evict
 	m.status.Rounds++
 	m.round, m.mark = s, s
-	m.asked, m.regrown, m.taken, m.overspent, m.digging = 0, 0, 0, false, false
+	m.asked, m.regrown, m.taken, m.overspent, m.digging, m.checking = 0, 0, 0, false, false, false
 	// A cgroup that streams new data through its cache refills it during the round. Evict that much on top.
 	cache := float64(s.Cache())
 	refill, most := m.inflow*(m.cfg.Horizon+m.cfg.Horizon/evictPart).Seconds(), m.refill*cache
@@ -296,6 +300,20 @@ func (m *Meter) hidden(s cgroup.Sample) uint64 {
 		return 0
 	}
 	return worthTesting(float64(s.Mapped), s)
+}
+
+// Variant is the rule under test: 0 as on main, 2 a burst when mapped data is unproven, 3 an extra round then.
+var Variant = 0
+
+func (m *Meter) left(s cgroup.Sample) uint64 {
+	return worthTesting(max(0, float64(s.Mapped)-m.proven), s)
+}
+
+func (m *Meter) untested(s cgroup.Sample) uint64 {
+	if !m.dug && m.mapped && Variant == 2 {
+		return m.left(s)
+	}
+	return m.hidden(s)
 }
 
 // waiting is the new data, such as a log, that counts as used only because it queues behind all that was there before.
@@ -410,15 +428,18 @@ func (m *Meter) judge(s cgroup.Sample) {
 			tested = min(1, evicted/float64(m.target))
 		}
 		m.bounced(tested, viaMapping >= returned/2)
+		m.proven += viaMapping
+		m.gone += max(0, float64(m.round.Mapped)-float64(s.Mapped))
+		m.checked = m.checked || m.checking
 	default:
 		m.progressed(share, shrunk <= m.piled && m.asSmall(s))
 	}
 	m.pile(s, added)
 	if m.cfg.Trace != nil {
 		const mib = 1 << 20
-		m.cfg.Trace("round %d: cache %.0f -> %d, asked %d, evicted %.0f, returned %.0f, new %.0f, share %.2f kept %v behind %v untested %v digging %v; bounces %.1f agreed %.1f piled %.0f step %.2f ahead %.0f added %.0f mapped %.0f -> %.0f dug %v missed %v hidden %.0f via mapping %.0f major faults %d regrown %.0f",
+		m.cfg.Trace("round %d: cache %.0f -> %d, asked %d, evicted %.0f, returned %.0f, new %.0f, share %.2f kept %v behind %v untested %v digging %v; bounces %.1f agreed %.1f piled %.0f step %.2f ahead %.0f added %.0f mapped %.0f -> %.0f dug %v missed %v hidden %.0f via mapping %.0f major faults %d regrown %.0f; proven %.0f gone %.0f checking %v",
 			m.status.Rounds, float64(m.round.Cache())/mib, s.Cache()/mib, m.asked/mib, evicted/mib, returned/mib, added/mib, share,
-			kept, m.behind, untested, m.digging, m.bounces, m.agreed, m.piled/mib, m.step, m.ahead/mib, m.added/mib, float64(m.round.Mapped)/mib, float64(s.Mapped)/mib, m.dug, m.missed, float64(m.hidden(s))/mib, viaMapping/mib, s.MajorFaults-m.round.MajorFaults, float64(m.regrown)/mib)
+			kept, m.behind, untested, m.digging, m.bounces, m.agreed, m.piled/mib, m.step, m.ahead/mib, m.added/mib, float64(m.round.Mapped)/mib, float64(s.Mapped)/mib, m.dug, m.missed, float64(m.hidden(s))/mib, viaMapping/mib, s.MajorFaults-m.round.MajorFaults, float64(m.regrown)/mib, m.proven/mib, m.gone/mib, m.checking)
 	}
 	m.slowed(s, evicted > 2*float64(m.asked))
 	m.next(s)
@@ -465,6 +486,7 @@ func (m *Meter) progressed(share float64, piled bool) {
 	m.bounces = 0
 	if !piled {
 		m.agreed, m.mapped = 0, false
+		m.proven, m.gone, m.checked = 0, 0, false
 	}
 	if share < m.cfg.Returned/5 {
 		m.step, m.refill = min(m.step*2, m.cfg.MaxStep), min(m.refill*2, 1)
@@ -482,8 +504,12 @@ func (m *Meter) next(s cgroup.Sample) {
 	switch settled := confirmed && m.atRest(s) || s.Cache() < minCache; {
 	case m.unfinished(s):
 		m.unsettled(s)
-	case settled && !last && !m.missed && m.hidden(s) > 0 && front(s) <= m.cfg.Burst:
+	case settled && !last && !m.missed && m.untested(s) > 0 && front(s) <= m.cfg.Burst:
 		m.dig(s)
+	case settled && !last && Variant == 3 && m.mapped && !m.checked && m.left(s) > 0:
+		m.step = m.cfg.MaxStep
+		m.begin(s)
+		m.checking = true
 	case settled:
 		m.finish(Settled, s)
 	case last:

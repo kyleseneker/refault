@@ -6,16 +6,24 @@ permissions:
   contents: read
 jobs:
   two:
-    name: ${{ matrix.kernel }} ${{ matrix.part }}
+    name: ${{ matrix.kernel }} variant ${{ matrix.variant }} ${{ matrix.part }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
         kernel: [v7.3.11]
+        variant: [2, 3]
         part: [1, 2, 3, 4, 5]
         include:
-          - {kernel: v7.4, part: 1}
+          - {kernel: v7.4, variant: 2, part: 1}
+          - {kernel: v7.4, variant: 2, part: 2}
+          - {kernel: v7.4, variant: 3, part: 1}
+          - {kernel: v7.4, variant: 3, part: 2}
+          - {kernel: v7.2.15, variant: 0, part: 1}
+          - {kernel: v7.2.15, variant: 0, part: 2}
+          - {kernel: v7.1.13, variant: 0, part: 1}
+          - {kernel: v7.1.13, variant: 0, part: 2}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -27,6 +35,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends qemu-system-x86 virtiofsd busybox-static
           pipx install "virtme-ng==1.42"
+      - run: sed -i "s/^var Variant = 0/var Variant = $VARIANT/" internal/meter/meter.go && grep "^var Variant" internal/meter/meter.go
+        env:
+          VARIANT: ${{ matrix.variant }}
       - run: make test-vm KERNEL="$KERNEL" LRU=multi-generational
         env:
           KERNEL: ${{ matrix.kernel }}
