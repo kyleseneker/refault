@@ -46,7 +46,8 @@ type sim struct {
 	slow     int                   // of how many chunks read back one stalls for 100 ms; zero for none
 	rate     int                   // most chunks read back per second; zero for no limit
 	noFaults bool                  // the kernel reads mapped chunks back before a process has to wait for them
-	busy     time.Duration         // how long other jobs keep the disk busy, from the first eviction on
+	busy     time.Duration         // how long other jobs keep the disk busy
+	busyFrom time.Duration         // when that begins, after the start; at the first eviction when zero
 	busyFor  float64               // the share of that time in which a task waits for them; all of it when zero
 	inflow   int                   // new chunks per second, used once
 	bursts   map[time.Duration]int // new chunks that come at once, by the time since the start
@@ -105,7 +106,7 @@ func (k *sim) evict(n int) {
 func (k *sim) advance(d time.Duration) {
 	k.now, k.shown = k.now.Add(d), k.count.Evicted
 	k.count.Often.Over += d
-	if since := k.now.Sub(time.Unix(1000, 0)); since > time.Minute && since < time.Minute+k.busy {
+	if since := k.now.Sub(time.Unix(1000, 0)) - cmp.Or(k.busyFrom, time.Minute); since > 0 && since < k.busy {
 		k.count.Often.IO += time.Duration(cmp.Or(k.busyFor, 1) * float64(d))
 	}
 	for range int(float64(k.inflow)*d.Seconds()) + k.bursts[k.now.Sub(time.Unix(1000, 0))] {
@@ -203,6 +204,17 @@ func TestStep(t *testing.T) {
 		for _, c := range k.chunks {
 			if idle(c) {
 				c.loaded = k.now
+			}
+		}
+	}
+	inFrontAndBehind := func(k *sim, _ *Config) { // three quarters of the cold data, the hot data, and the rest of the cold
+		k.victim = firstIn
+		for i, c := range k.chunks {
+			c.mapped = idle(c) || i%2 == 0
+			if idle(c) {
+				c.loaded = k.now.Add(time.Duration(min(i-174, 0)) * time.Millisecond)
+			} else {
+				c.loaded = k.now.Add(time.Duration(i-100) * time.Microsecond)
 			}
 		}
 	}
@@ -350,6 +362,33 @@ func TestStep(t *testing.T) {
 			want:  Settled, lo: 340, hi: 345, slack: Slack{New: 240}, returned: 200},
 		{name: "cold data behind hot data", sizes: map[time.Duration]int{s: 100, 0: 200}, setup: mapped(idle),
 			want: Settled, lo: 100, hi: 120, returned: 600},
+		// As the multi-generational LRU does now and then since Linux 7.2.
+		{name: "cold data in front of hot data and behind it", sizes: map[time.Duration]int{s: 100, 0: 100}, setup: inFrontAndBehind,
+			want: Settled, lo: 100, hi: 110, returned: 150},
+		{name: "cold data read in front of hot data and mapped behind it", sizes: map[time.Duration]int{s: 100, 0: 200},
+			setup: func(k *sim, _ *Config) {
+				k.victim = firstIn
+				for i, c := range k.chunks { // half of the cold data, the hot data, and the other half
+					c.mapped, c.loaded = i%2 == 0, k.now.Add(time.Duration(i)*time.Microsecond)
+					if idle(c) {
+						c.mapped, c.loaded = i >= 200, k.now.Add(time.Duration(i-200)*time.Millisecond)
+					}
+				}
+			},
+			want: Settled, lo: 100, hi: 100, returned: 250},
+		{name: "the same, and other jobs cut the burst short", sizes: map[time.Duration]int{s: 100, 0: 100},
+			setup: func(k *sim, c *Config) { inFrontAndBehind(k, c); k.busyFrom, k.busy = 435*s, 2*s },
+			want:  Settled, lo: 100, hi: 110, returned: 150},
+		{name: "the same, and more hot data than the burst", sizes: map[time.Duration]int{s: 100, 0: 100},
+			setup: func(k *sim, c *Config) { inFrontAndBehind(k, c); c.Burst = 20 * mib },
+			want:  Settled, lo: 126, hi: 126, returned: 50},
+		{name: "the same, all of it mapped, and no burst", sizes: map[time.Duration]int{s: 100, 0: 100},
+			setup: func(k *sim, c *Config) {
+				inFrontAndBehind(k, c)
+				mapped(func(*chunk) bool { return true })(k, c)
+				k.victim, c.Burst = firstIn, 0
+			},
+			want: Settled, lo: 126, hi: 126, returned: 50},
 		{name: "cold data behind more hot data than the burst", sizes: map[time.Duration]int{s: 100, 0: 200},
 			setup: func(k *sim, c *Config) { mapped(idle)(k, c); c.Burst = 50 * mib },
 			want:  Settled, lo: 300, hi: 300, slack: Slack{Mapped: 200}, burst: 125, returned: 100},
@@ -370,6 +409,15 @@ func TestStep(t *testing.T) {
 			want:  Settled, lo: 220, hi: 222, slack: Slack{New: 53, Room: 60}, returned: 200},
 		{name: "everything mapped", sizes: map[time.Duration]int{s: 100, 0: 200}, setup: mapped(func(*chunk) bool { return true }),
 			want: Settled, lo: 100, hi: 120, returned: 100},
+		{name: "hardly any of the mapped data is left", sizes: map[time.Duration]int{s: 100, 0: 100},
+			setup: func(k *sim, _ *Config) {
+				for i, c := range k.chunks {
+					c.mapped = idle(c) || i < 5
+				}
+			},
+			want: Settled, lo: 100, hi: 105, returned: 60}, // a burst would evict 120 more
+		{name: "everything mapped and nothing cold", sizes: map[time.Duration]int{s: 200}, setup: mapped(func(*chunk) bool { return true }),
+			want: Settled, lo: 200, hi: 200, returned: 45}, // a burst would evict 50 more
 		{name: "everything mapped, on fast storage", sizes: map[time.Duration]int{s: 100, 0: 200},
 			setup: func(k *sim, c *Config) { mapped(func(*chunk) bool { return true })(k, c); k.noFaults = true },
 			want:  Settled, lo: 100, hi: 120, returned: 100},

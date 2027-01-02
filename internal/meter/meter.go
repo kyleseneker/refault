@@ -131,6 +131,8 @@ type Meter struct {
 	bounces   float64  // bounces in a row, of which those that stalls cut short count for less
 	agreed    float64  // the same, but a round that took no more than what had piled up does not end the row
 	mapped    bool     // mapped data was among what returned in those
+	had       uint64   // most cache at the start of any round
+	tried     bool     // there has been a burst that stalls did not cut short
 	dug       bool     // a burst has found nothing cold
 	missed    bool     // the last burst has evicted no mapped data
 	front     uint64   // cache that is not mapped, as judged before the first burst
@@ -264,6 +266,7 @@ func (m *Meter) begin(s cgroup.Sample) {
 	m.status.Phase = Evict
 	m.status.Rounds++
 	m.round, m.mark = s, s
+	m.had = max(m.had, s.Cache())
 	m.asked, m.regrown, m.taken, m.overspent, m.digging = 0, 0, 0, false, false
 	// A cgroup that streams new data through its cache refills it during the round. Evict that much on top.
 	cache := float64(s.Cache())
@@ -295,6 +298,14 @@ func (m *Meter) hidden(s cgroup.Sample) uint64 {
 		return 0
 	}
 	return worthTesting(float64(s.Mapped), s)
+}
+
+// doubtful reports whether mapped data counts as used only because some of it returned in the bounces so far, in a cgroup
+// that had data that is not used. Then more of that can be left: since Linux 7.2 the multi-generational LRU now and then
+// evicts mapped data in use before mapped data that is not. In tests, one burst was enough to find that.
+func (m *Meter) doubtful(s cgroup.Sample) bool {
+	lost := float64(m.had) - float64(s.Cache())
+	return !m.tried && worthTesting(float64(s.Mapped), s) > 0 && worthTesting(lost, s) > 0
 }
 
 // waiting is the new data, such as a log, that counts as used only because it queues behind all that was there before.
@@ -390,7 +401,7 @@ func (m *Meter) judge(s cgroup.Sample) {
 	// Unless stalls ended the round before it could show that. They may come from other jobs on the same disk.
 	untested := m.overspent && (evicted < minEvict || kept && returned < m.cfg.Returned*evicted)
 	if m.digging && !m.overspent {
-		m.ahead = math.Inf(-1)
+		m.ahead, m.tried = math.Inf(-1), true
 		cold := max(0, float64(m.round.Mapped)-float64(s.Mapped))
 		share = 1
 		if m.missed = cold+viaMapping < minCache; !m.missed {
@@ -472,10 +483,11 @@ func (m *Meter) progressed(share float64, piled bool) {
 func (m *Meter) next(s cgroup.Sample) {
 	last := m.status.Rounds >= m.cfg.MaxRounds
 	confirmed := m.bounces >= float64(m.cfg.Confirm) || m.agreed >= float64(m.cfg.Confirm) && m.asSmall(s)
+	untested := !m.missed && (m.hidden(s) > 0 || m.doubtful(s))
 	switch settled := confirmed && m.atRest(s) || s.Cache() < minCache; {
 	case m.unfinished(s):
 		m.unsettled(s)
-	case settled && !last && !m.missed && m.hidden(s) > 0 && front(s) <= m.cfg.Burst:
+	case settled && !last && untested && m.cfg.Burst > 0 && front(s) <= m.cfg.Burst:
 		m.dig(s)
 	case settled:
 		m.finish(Settled, s)
