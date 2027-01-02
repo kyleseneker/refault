@@ -30,7 +30,8 @@
 - Since Linux 7.2, the multi-generational LRU now and then evicts mapped files in use before unused ones, which then
   count as used too. refault tests for that with a burst. Without it, two processes that use 50 MiB of files each came
   out at 116 to 133 in 12 of 156 runs on Linux 7.3 and 7.4, and once at 200, with no slack to show for it. This can still
-  happen if the files that are not mapped exceed `-burst`, or if refault has found no unused files before.
+  happen if the files that are not mapped exceed `-burst`, if most files in use are mapped, because a burst reaches only
+  a quarter of the cache beyond the others, or if the cache has not shrunk before.
 - On Linux 7.1 and 7.2, which kernel.org no longer supports, refault takes data in use for slack with the
   multi-generational LRU. The same two processes were reported with 10 to 100 MiB of slack where there is none in 36 of
   64 runs. The kernel seems not to count all that it reads back there. Linux 7.0, 7.3 and 7.4 do not have this.
