@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"testing"
 	"testing/synctest"
@@ -75,8 +76,9 @@ func firstIn(a, b *chunk) int { return a.loaded.Compare(b.loaded) }
 
 func newSim(sizes map[time.Duration]int) *sim {
 	k := &sim{now: time.Unix(1000, 0), heap: 50 * mib, victim: oldest}
-	for period, n := range sizes {
-		for i := range n {
+	// In the same order every time, and the data that is never used last.
+	for _, period := range slices.Backward(slices.Sorted(maps.Keys(sizes))) {
+		for i := range sizes[period] {
 			used := k.now.Add(-time.Duration(i) * time.Millisecond)
 			k.chunks = append(k.chunks, &chunk{period: period, resident: true, used: used})
 		}
@@ -247,10 +249,29 @@ func TestStep(t *testing.T) {
 					k.bursts[at] = 30
 				}
 			},
-			want: Unsettled, lo: 130, hi: 130, returned: 300},
+			want: Settled, lo: 130, hi: 130, slack: Slack{Room: 30}, returned: 300},
 		{name: "a log behind the data", sizes: map[time.Duration]int{30 * s: 2000},
 			setup: func(k *sim, _ *Config) { k.victim, k.inflow = firstIn, 2 },
 			want:  Settled, lo: 2500, hi: 2600, slack: Slack{New: 570}, returned: 1000},
+		// As the multi-generational LRU does before Linux 6.10: one round takes data in use, one new data, and one both.
+		{name: "a stream, and a kernel that takes turns", sizes: map[time.Duration]int{s: 100, 0: 150},
+			setup: func(k *sim, _ *Config) {
+				k.bursts = map[time.Duration]int{}
+				for at := 6 * s; at < time.Hour; at += 6 * s {
+					k.bursts[at] = 1
+				}
+				first := func(c *chunk) bool {
+					turn := int((k.now.Sub(time.Unix(1000, 0))-time.Minute)/(75*s)) % 3
+					return c.loaded.IsZero() && c.period == 0 || turn == 0 && c.period == 0 || turn == 2 && c.period > 0
+				}
+				k.victim = func(a, b *chunk) int {
+					if first(a) != first(b) {
+						return map[bool]int{true: -1, false: 1}[first(a)]
+					}
+					return firstIn(a, b)
+				}
+			},
+			want: Settled, lo: 173, hi: 173, slack: Slack{New: 18}, returned: 200},
 		{name: "a job slower than the horizon", sizes: map[time.Duration]int{s: 100, 600 * s: 300},
 			want: Unsettled, lo: 300, hi: 400, returned: 2000},
 		{name: "already short of memory", sizes: map[time.Duration]int{5 * s: 300},

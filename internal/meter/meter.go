@@ -129,12 +129,15 @@ type Meter struct {
 	regrown   uint64   // bytes that were mapped again this round
 	taken     uint64   // bytes that were evicted this round, but not while refault evicted
 	bounces   float64  // bounces in a row, of which those that stalls cut short count for less
-	mapped    bool     // mapped data was among what returned since the last round that was not a bounce
+	agreed    float64  // the same, but a round that took no more than what had piled up does not end the row
+	mapped    bool     // mapped data was among what returned in those
 	dug       bool     // a burst has found nothing cold
 	missed    bool     // the last burst has evicted no mapped data
 	front     uint64   // cache that is not mapped, as judged before the first burst
 	queued    uint64   // the part of front that was new data still waiting for its turn
 	held      []uint64 // cache at the end of each round
+	least     uint64   // smallest cache at the end of a round
+	piled     float64  // bytes of new data since then
 	uncut     uint64   // most cache before a round that was slowed
 
 	ahead  float64         // bytes to evict until all that was in the cache at the start has been offered; below zero once past it
@@ -187,7 +190,7 @@ func (m *Meter) Step(s cgroup.Sample) uint64 {
 // measurement is the result, and a cache that is too small for another round ends one. To wait in every round would make
 // a measurement beside other jobs on the disk very long, and so would to wait for a small cache more than once.
 func (m *Meter) waited(s cgroup.Sample) bool {
-	decides := m.status.Phase == Watch && (m.digging || m.bounces+1 >= float64(m.cfg.Confirm))
+	decides := m.status.Phase == Watch && (m.digging || m.agreed+1 >= float64(m.cfg.Confirm))
 	again := !m.late.Time.IsZero() && m.late.Time.Before(m.mark.Time)
 	coming := m.refilling(s) && !again || decides && m.returning(s)
 	return m.status.Phase != Evict && s.Time.Sub(m.mark.Time) >= m.cfg.Horizon && (!coming || m.tooLong(s))
@@ -407,10 +410,23 @@ func (m *Meter) judge(s cgroup.Sample) {
 		}
 		m.bounced(tested, viaMapping >= returned/2)
 	default:
-		m.progressed(share)
+		m.progressed(share, shrunk <= m.piled && m.asSmall(s))
 	}
+	m.pile(s, added)
 	m.slowed(s, evicted > 2*float64(m.asked))
 	m.next(s)
+}
+
+// pile notes the n bytes of new data that came in this round. Once the cache is smaller than ever, none counts as piled up.
+func (m *Meter) pile(s cgroup.Sample, n float64) {
+	if m.piled += n; m.status.Rounds == 1 || s.Cache() <= m.least {
+		m.least, m.piled = s.Cache(), 0
+	}
+}
+
+// asSmall reports whether the cache is about as small as it was at the end of any round.
+func (m *Meter) asSmall(s cgroup.Sample) bool {
+	return worthTesting(math.Abs(float64(s.Cache())-float64(m.least)), s) == 0
 }
 
 // slowed makes the next round small if stalls cut this one short. Such a round may have taken data in use. So may one that
@@ -428,26 +444,35 @@ func (m *Meter) slowed(s cgroup.Sample, tookMore bool) {
 // bounced notes a round in which most of what was evicted returned, through a mapping or not. The little that a round
 // evicts before stalls stop it may be hot data in front of cold, so it counts by the share of its target that it tested.
 func (m *Meter) bounced(tested float64, mapped bool) {
-	m.bounces += tested
+	m.bounces, m.agreed = m.bounces+tested, m.agreed+tested
 	m.mapped = m.mapped || mapped
 	m.step = max(m.step/2, m.cfg.MinStep)
 }
 
 // progressed notes a round that took cold cache from the cgroup, of which a small share returned.
-func (m *Meter) progressed(share float64) {
-	m.bounces, m.mapped = 0, false
+//
+// If the cache shrank by no more than the new data that had piled up, and only back to about its smallest size so far,
+// that says nothing about the rest. The multi-generational LRU before Linux 6.10 evicts new data in one round of three or
+// so and data in use in the others, which then never bounce often enough in a row.
+func (m *Meter) progressed(share float64, piled bool) {
+	m.bounces = 0
+	if !piled {
+		m.agreed, m.mapped = 0, false
+	}
 	if share < m.cfg.Returned/5 {
 		m.step, m.refill = min(m.step*2, m.cfg.MaxStep), min(m.refill*2, 1)
 	}
 	if m.digging {
 		m.bounces = float64(m.cfg.Confirm - 1) // the next bounce means the same, so dig again without waiting for more
+		m.agreed = m.bounces
 	}
 }
 
 // next begins another round or ends the measurement.
 func (m *Meter) next(s cgroup.Sample) {
 	last := m.status.Rounds >= m.cfg.MaxRounds
-	switch settled := m.bounces >= float64(m.cfg.Confirm) && m.atRest(s) || s.Cache() < minCache; {
+	confirmed := m.bounces >= float64(m.cfg.Confirm) || m.agreed >= float64(m.cfg.Confirm) && m.asSmall(s)
+	switch settled := confirmed && m.atRest(s) || s.Cache() < minCache; {
 	case m.unfinished(s):
 		m.unsettled(s)
 	case settled && !last && !m.missed && m.hidden(s) > 0 && front(s) <= m.cfg.Burst:
