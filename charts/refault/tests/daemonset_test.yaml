@@ -1,0 +1,50 @@
+suite: daemonset
+templates: [daemonset.yaml]
+tests:
+  - it: passes the settings to the agent
+    set: {selector: "team=a,tier in (b)", horizon: 2m, every: 3h, parallel: 2, extraArgs: [-stall=0.1]}
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value: [agent, -cgroup-root=/host/cgroup, "-selector=team=a,tier in (b)", -horizon=2m, -every=3h, -parallel=2, -stall=0.1]
+  - it: runs the image of the chart's version
+    chart: {appVersion: v1.2.3}
+    asserts:
+      - equal: {path: "spec.template.spec.containers[0].image", value: "ghcr.io/kyleseneker/refault:v1.2.3"}
+  - it: runs another image
+    set: {image: {repository: example.com/refault, tag: v9}}
+    asserts:
+      - equal: {path: "spec.template.spec.containers[0].image", value: "example.com/refault:v9"}
+  - it: has root, which memory.reclaim needs, and nothing beyond that
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+            seccompProfile: {type: RuntimeDefault}
+            seLinuxOptions: {type: container_init_t}
+      - notExists: {path: spec.template.spec.hostPID}
+      - notExists: {path: spec.template.spec.hostNetwork}
+      - lengthEqual: {path: spec.template.spec.volumes, count: 1}
+      - equal: {path: "spec.template.spec.volumes[0].hostPath", value: {path: /sys/fs/cgroup, type: Directory}}
+  - it: keeps the labels that it finds its pods by, which an upgrade cannot change
+    release: {name: refault}
+    asserts:
+      - equal:
+          path: spec.selector.matchLabels
+          value: {app.kubernetes.io/name: refault, app.kubernetes.io/instance: refault}
+      - isSubset:
+          path: spec.template.metadata.labels
+          content: {app.kubernetes.io/name: refault, app.kubernetes.io/instance: refault}
+  - it: runs on the nodes it is told to
+    set:
+      nodeSelector: {pool: a}
+      tolerations: [{operator: Exists}]
+      priorityClassName: high
+    asserts:
+      - isSubset: {path: spec.template.spec.nodeSelector, content: {pool: a, kubernetes.io/os: linux}}
+      - equal: {path: spec.template.spec.tolerations, value: [{operator: Exists}]}
+      - equal: {path: spec.template.spec.priorityClassName, value: high}

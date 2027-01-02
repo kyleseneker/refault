@@ -1,0 +1,24 @@
+suite: values
+templates: [daemonset.yaml]
+tests:
+  - it: refuses a setting it does not know
+    set: {horizen: 5m}
+    asserts:
+      - failedTemplate: {errorPattern: "'horizen' not allowed"}
+  - it: refuses one it does not know in a group
+    set: {podMonitor: {enable: true}}
+    asserts:
+      - failedTemplate: {errorPattern: "'enable' not allowed"}
+  - it: refuses a duration without a unit
+    set: {horizon: "60"}
+    asserts:
+      - failedTemplate: {errorPattern: "/horizon.*does not match pattern"}
+  - it: refuses to measure no containers at once
+    set: {parallel: 0}
+    asserts:
+      - failedTemplate: {errorPattern: "/parallel.*got 0"}
+  - it: takes durations of several units
+    set: {horizon: 1m30s, every: 1.5h}
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].args", content: -horizon=1m30s}
+      - contains: {path: "spec.template.spec.containers[0].args", content: -every=1.5h}
