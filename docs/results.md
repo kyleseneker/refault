@@ -62,5 +62,6 @@ hold data, one of them with a file in memory, came out within 2 MiB of the cache
 reported as `constrained`. One that uses 150 MiB and streams 4 MiB/s of new data came out at 409, with 225 of it as
 slack. Pods that write in bursts were last tested in a cluster before that was fixed. For what can still come out wrong,
 see [Limits](limits.md). On a machine with swap (7.0), measuring a container with 150 MiB of unused heap put nothing in
-swap. CI installs the chart in a one-node [k3s](https://k3s.io) cluster on 7.0 (x86), where AppArmor confines the agent.
-SELinux was tested only outside a cluster, in a Podman container confined like the agent. It has not run in production.
+swap. CI installs the last release in a one-node [k3s](https://k3s.io) cluster on 7.0 (x86), upgrades it and measures
+pods, on the three newest Kubernetes versions that k3s has. AppArmor confines the agent there. SELinux was tested only
+outside a cluster, in a Podman container confined like the agent. It has not run in production.
