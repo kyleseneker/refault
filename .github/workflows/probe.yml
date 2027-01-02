@@ -8,14 +8,14 @@ jobs:
   two:
     name: ${{ matrix.kernel }} ${{ matrix.part }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
         kernel: [v7.3.11]
-        part: [1, 2, 3]
+        part: [1, 2, 3, 4, 5]
         include:
-          - {kernel: v6.18.71, part: 1}
+          - {kernel: v7.4, part: 1}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
