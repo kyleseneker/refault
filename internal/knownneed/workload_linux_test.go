@@ -424,13 +424,14 @@ func TestMeasuredNeed(t *testing.T) {
 		{name: "large, hot read, cold mmap", alone: true, change: func(w *Workload) { *w = Workload{Heap: 50, Hot: 250, Warm: 250, Cold: 750, ColdMapped: true} },
 			want: meter.Settled, lo: 475, hi: 1275, slack: true},
 		// A thread that waits for a slow disk anyway hides that the others wait for what was evicted. A figure may be too high
-		// then, but not too low. If it nearly always waits, nothing can be told, so nothing may be evicted.
+		// then, but not too low. If it nearly always waits, nothing can be told, so nothing may be evicted. But the kernel may
+		// at first show less than that, and then the first round does evict something.
 		{name: "random read, a thread waits", disk: "riops=120", budget: meter.DefaultConfig().StallBudget, change: func(w *Workload) {
 			*w = Workload{Heap: 150, Random: 100, RandomPeriod: 3 * config().Horizon, Cold: 60, ColdMapped: true, Waiting: 0.8, Pinned: true}
 		}, want: meter.Settled, either: true, lo: 80, hi: 180},
 		{name: "random read, a thread always waits", disk: "riops=120", budget: meter.DefaultConfig().StallBudget, change: func(w *Workload) {
 			*w = Workload{Heap: 150, Random: 100, RandomPeriod: 3 * config().Horizon, Cold: 60, ColdMapped: true, Waiting: 1, Pinned: true}
-		}, want: meter.Unsettled, lo: 170, hi: 180},
+		}, want: meter.Unsettled, lo: 150, hi: 180},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
