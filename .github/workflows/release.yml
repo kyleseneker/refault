@@ -1,5 +1,5 @@
 # Pushing a tag such as v0.1.0 tests that commit, publishes and signs the image and the chart, and drafts a GitHub release. See .goreleaser.yaml.
-# The cluster job of ci.yml tries the same on every pull request, without publishing.
+# kubernetes-matrix.yml tries the same on every pull request, without publishing.
 name: release
 
 on:
@@ -14,11 +14,15 @@ env:
   GORELEASER_VERSION: v2.20.7
 
 jobs:
-  test:
+  ci:
     uses: ./.github/workflows/ci.yml
+  kernel-matrix:
+    uses: ./.github/workflows/kernel-matrix.yml
+  kubernetes-matrix:
+    uses: ./.github/workflows/kubernetes-matrix.yml
 
   release:
-    needs: test
+    needs: [ci, kernel-matrix, kubernetes-matrix]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

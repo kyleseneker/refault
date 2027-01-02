@@ -4,24 +4,22 @@ on:
   push:
     branches: [main]
   pull_request:
-  workflow_call:
+  workflow_call: # by nightly.yml and release.yml
 
 permissions:
   contents: read
 
 # A new push to a pull request cancels its outdated run. Every other run has a group of its own, so that it finishes.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 env:
   # renovate: datasource=github-releases depName=golangci/golangci-lint
   GOLANGCI_LINT_VERSION: v2.16.0
-  # renovate: datasource=github-releases depName=goreleaser/goreleaser
-  GORELEASER_VERSION: v2.20.7
 
 jobs:
-  check:
+  lint:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -35,106 +33,28 @@ jobs:
       - uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
         with:
           version: ${{ env.GOLANGCI_LINT_VERSION }}
+      - run: make lint-files
+      - run: make vuln
+
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
       - run: make cover
       - run: make test
-      - run: make vuln
-      - run: make lint-files
+
+  test-chart:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: make test-chart
-
-  kernel:
-    name: kernel (${{ matrix.lru }} LRU)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        lru: [multi-generational, classic]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          check-latest: true
-      - name: Switch to the classic LRU
-        if: matrix.lru == 'classic'
-        run: |
-          echo 0 | sudo tee /sys/kernel/mm/lru_gen/enabled
-          test "$(cat /sys/kernel/mm/lru_gen/enabled)" = 0x0000
-      - name: Describe the machine
-        run: |
-          uname -srm
-          docker version --format 'docker {{.Server.Version}}'
-          nproc
-          free -m
-          echo "mglru: $(cat /sys/kernel/mm/lru_gen/enabled 2>/dev/null || echo none)"
-      - run: make test-kernel CONTAINER=docker
-
-  # The three newest Kubernetes versions that k3s has, so the list follows its releases without manual edits.
-  kubernetes:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    outputs:
-      versions: ${{ steps.resolve.outputs.versions }}
-    steps:
-      - name: Resolve the versions to test
-        id: resolve
-        run: |
-          versions=$(curl -fsSL --retry 3 https://update.k3s.io/v1-release/channels | jq -c '
-            [.data[] | select(.id | test("^v1\\.[0-9]+$")) | .latest // "" | select(test("^v[0-9.]+\\+k3s[0-9]+$"))]
-            | sort_by(split("+")[0][1:] | split(".") | map(tonumber)) | .[-3:]')
-          echo "$versions"
-          test "$(echo "$versions" | jq length)" = 3
-          echo "versions=$versions" >> "$GITHUB_OUTPUT"
-
-  kubernetes-matrix:
-    name: cluster (${{ matrix.k3s }})
-    needs: kubernetes
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        k3s: ${{ fromJSON(needs.kubernetes.outputs.versions) }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0 # for the tag of the last release, which the test upgrades from
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          check-latest: true
-      - name: Build a release without publishing it
-        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
-        with:
-          version: ${{ env.GORELEASER_VERSION }}
-          args: release --snapshot --clean --skip=sign
-      - name: Take its image for this machine
-        run: |
-          docker tag "$(docker images --format '{{.Repository}}:{{.Tag}}' ghcr.io/kyleseneker/refault | grep -e '-amd64$')" refault:dev
-          docker run --rm refault:dev version
-      - name: Measure pods in a cluster whose node enforces AppArmor
-        run: >-
-          .github/cluster-test.sh "$K3S_VERSION"
-          v0.96.0 c376a7be496538663958e2ac55ac726857f6b785384af9aa69f2bf4499b42be2
-        env:
-          K3S_VERSION: ${{ matrix.k3s }}
-      - name: Show the cluster
-        if: failure()
-        run: |
-          sudo k3s kubectl get pods -A -o wide
-          sudo k3s kubectl -n refault describe pods | tail -n 30
-          sudo k3s kubectl -n refault logs ds/refault
-          sudo journalctl -u k3s --no-pager | tail -n 40
-
-  # The one check that branch protection requires: the matrix's job names change with the versions.
-  cluster:
-    if: always()
-    needs: [kubernetes, kubernetes-matrix]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: Check that every version passed
-        run: test "${{ needs.kubernetes.result }}" = success && test "${{ needs.kubernetes-matrix.result }}" = success
