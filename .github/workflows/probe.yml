@@ -1,0 +1,55 @@
+name: probe
+on:
+  push:
+    branches: [probe/one-burst]
+permissions:
+  contents: read
+jobs:
+  two:
+    name: ${{ matrix.kernel }} ${{ matrix.lru }} ${{ matrix.only }} ${{ matrix.part }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {kernel: v7.3.11, lru: multi-generational, only: two, count: 16, part: 1}
+          - {kernel: v7.3.11, lru: multi-generational, only: two, count: 16, part: 2}
+          - {kernel: v7.3.11, lru: multi-generational, only: two, count: 16, part: 3}
+          - {kernel: v7.3.11, lru: multi-generational, only: two, count: 16, part: 4}
+          - {kernel: v7.4, lru: multi-generational, only: two, count: 16, part: 1}
+          - {kernel: v7.4, lru: multi-generational, only: two, count: 16, part: 2}
+          - {kernel: v7.4, lru: multi-generational, only: two, count: 16, part: 3}
+          - {kernel: v7.4, lru: multi-generational, only: two, count: 16, part: 4}
+          - {kernel: v7.3.11, lru: multi-generational, only: all, count: 3, part: 1}
+          - {kernel: v7.3.11, lru: multi-generational, only: all, count: 3, part: 2}
+          - {kernel: v7.4, lru: multi-generational, only: all, count: 3, part: 1}
+          - {kernel: v7.4, lru: multi-generational, only: all, count: 3, part: 2}
+          - {kernel: v6.18.71, lru: multi-generational, only: all, count: 3, part: 1}
+          - {kernel: v6.12.124, lru: multi-generational, only: all, count: 3, part: 1}
+          - {kernel: v6.6.167, lru: multi-generational, only: all, count: 3, part: 1}
+          - {kernel: v7.4, lru: classic, only: all, count: 3, part: 1}
+          - {kernel: v6.1.197, lru: classic, only: all, count: 3, part: 1}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 virtiofsd busybox-static
+          pipx install "virtme-ng==1.42"
+      - run: |
+          args="-test.count=$COUNT"
+          [ "$ONLY" = all ] || args="$args -test.run=TestMeasuredNeed/two_processes\$"
+          sed -i "s|-test.v -test.parallel 8|-test.v -test.parallel 8 $args|" .github/vm-test.sh
+          grep test.parallel .github/vm-test.sh
+        env:
+          COUNT: ${{ matrix.count }}
+          ONLY: ${{ matrix.only }}
+      - run: make test-vm KERNEL="$KERNEL" LRU="$LRU"
+        env:
+          KERNEL: ${{ matrix.kernel }}
+          LRU: ${{ matrix.lru }}
