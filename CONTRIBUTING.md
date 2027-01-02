@@ -26,6 +26,6 @@ them.
 
 ## Releases
 
-Pushing a tag such as `v0.1.0` for a commit on main tests it, publishes the image for x86 and Arm and the
+Pushing a tag such as `v0.1.0` for a commit on main tests it, publishes and signs the image for x86 and Arm and the
 [Helm](https://helm.sh) chart, and drafts a GitHub release with [GoReleaser](https://goreleaser.com). Read the draft and
-publish it. CI builds the same on every pull request, without publishing.
+publish it. CI builds the same on every pull request, without publishing or signing.
