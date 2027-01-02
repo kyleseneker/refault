@@ -1,0 +1,130 @@
+name: kernel-matrix
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call: # every night, by nightly.yml
+  workflow_dispatch:
+    inputs:
+      kernels:
+        description: 'JSON list of kernels to test instead of the kernel.org longterm and stable series; series like "6.12" resolve to their newest point release'
+        required: false
+        default: ""
+
+concurrency:
+  group: kernel-matrix-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # renovate: datasource=pypi depName=virtme-ng
+  VIRTME_NG_VERSION: "1.42"
+
+jobs:
+  # Every kernel.org longterm and stable series that is not end-of-life, so the list follows kernel.org without manual
+  # edits. Each series resolves to its newest point release whose Ubuntu mainline amd64 packages are published, because
+  # virtme-ng boots those.
+  kernels:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.resolve.outputs.matrix }}
+    steps:
+      - name: Resolve kernels to test
+        id: resolve
+        env:
+          OVERRIDE: ${{ inputs.kernels }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, urllib.error, urllib.request
+
+          MAINLINE = "https://kernel.ubuntu.com/mainline"
+          # Ubuntu creates a release's directory as soon as kernel.org publishes it and adds the packages hours later, once
+          # that build succeeds. A series whose newest few releases all lack them fails rather than quietly testing an
+          # ever older kernel.
+          CANDIDATES = 3
+
+          def fetch(url):
+              return urllib.request.urlopen(url, timeout=30).read().decode()
+
+          def built(version):
+              try:
+                  listing = fetch(f"{MAINLINE}/v{version}/amd64/")
+              except urllib.error.HTTPError as e:
+                  if e.code == 404:
+                      return False
+                  raise
+              return all(re.search(r'href="linux-' + pkg + r'-[^"]*_amd64\.deb"', listing)
+                         for pkg in ("image", "modules"))
+
+          def newest(series, index):
+              points = sorted({int(p) for p in re.findall(r'href="v' + re.escape(series) + r'\.(\d+)/"', index)}, reverse=True)
+              candidates = [f"{series}.{p}" for p in points[:CANDIDATES]]
+              for version in candidates:
+                  if built(version):
+                      return version
+                  print(f"::warning::{version} has no amd64 kernel packages at {MAINLINE} yet")
+              raise SystemExit(f"no recent {series}.x has amd64 kernel packages at {MAINLINE}")
+
+          override = os.environ.get("OVERRIDE", "").strip()
+          if override:
+              wanted = json.loads(override)
+          else:
+              releases = json.loads(fetch("https://www.kernel.org/releases.json"))["releases"]
+              wanted = [".".join(r["version"].split(".")[:2])
+                        for r in releases if r["moniker"] in ("longterm", "stable") and not r["iseol"]]
+
+          index = fetch(f"{MAINLINE}/")
+          include = []
+          for w in wanted:
+              version = w if w.count(".") >= 2 else newest(w, index)
+              include.append({"kernel": version, "lru": "classic"})
+              # refault can be wrong with this LRU on older ones: see docs/limits.md.
+              if tuple(map(int, version.split(".")[:2])) >= (6, 12):
+                  include.append({"kernel": version, "lru": "multi-generational"})
+
+          print(*include, sep="\n")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"matrix={json.dumps({'include': include})}\n")
+          PY
+
+  # The virtual machine is the same each time, so that a figure that differs is due to the kernel.
+  kernel-matrix:
+    name: ${{ matrix.kernel }} (${{ matrix.lru }} LRU)
+    needs: kernels
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.kernels.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - name: Install virtme-ng and QEMU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 virtiofsd busybox-static
+          pipx install "virtme-ng==$VIRTME_NG_VERSION"
+      - run: make test-vm KERNEL="v$KERNEL" LRU="$LRU"
+        env:
+          KERNEL: ${{ matrix.kernel }}
+          LRU: ${{ matrix.lru }}
+
+  # One check for branch protection to require: the matrix's job names change with kernel.org's series.
+  all-kernels:
+    name: all kernels
+    if: always()
+    needs: [kernels, kernel-matrix]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check that every kernel passed
+        run: test "${{ needs.kernels.result }}" = success && test "${{ needs.kernel-matrix.result }}" = success
