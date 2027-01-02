@@ -28,7 +28,8 @@ Under a steady load, refault's figure plus 15% also worked as the memory limit o
 The nodes need cgroup v2 with `memory.reclaim`, and pressure accounting. `memory.reclaim` came with Linux 5.19. RHEL 9.2
 has it in its 5.14 too, but Ubuntu 22.04 does not in its 5.15. Nodes with swap need Linux 6.11. Some distributions, such
 as CentOS Stream 9 and 10, have pressure accounting off unless the kernel boots with `psi=1`. CI measures workloads of
-known need on every longterm and stable series that [kernel.org](https://kernel.org/category/releases.html) supports.
+known need on every longterm and stable series that [kernel.org](https://kernel.org/category/releases.html) supports. It
+installs and upgrades the chart on the three newest Kubernetes versions that [k3s](https://k3s.io) has.
 
 ```console
 $ helm install refault oci://ghcr.io/kyleseneker/charts/refault --namespace refault --create-namespace
