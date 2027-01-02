@@ -133,6 +133,8 @@ type Meter struct {
 	mapped    bool     // mapped data was among what returned in those
 	had       uint64   // most cache at the start of any round
 	tried     bool     // there has been a burst that stalls did not cut short
+	sure      Status   // the result that the rounds before a burst out of doubt agree on
+	refuted   bool     // that burst has found more data that is not used
 	dug       bool     // a burst has found nothing cold
 	missed    bool     // the last burst has evicted no mapped data
 	front     uint64   // cache that is not mapped, as judged before the first burst
@@ -280,9 +282,14 @@ func (m *Meter) begin(s cgroup.Sample) {
 // The multi-generational LRU evicts data used through read() before mapped data, however idle that is, and puts it back
 // behind the mapped data when it returns. Small steps go round in the hot data for ever and never reach the cold.
 //
-// A burst is a test of the mapped data only. The rounds before have judged what is in front, and some of that may take
-// longer than a horizon to come back.
+// A burst is a test of the mapped data only. What is in front counts as the rounds before have left it, because some of
+// that may take longer than a horizon to come back.
 func (m *Meter) dig(s cgroup.Sample) {
+	if m.hidden(s) == 0 { // only out of doubt, so there is a result to keep
+		now := m.status
+		m.finish(Settled, s)
+		m.sure, m.status = m.status, now
+	}
 	m.front, m.queued = max(m.front, front(s)), max(m.queued, m.waiting(s))
 	m.begin(s)
 	m.digging = true
@@ -292,6 +299,11 @@ func (m *Meter) dig(s cgroup.Sample) {
 // front is the cache that the kernel may evict before any mapped data.
 func front(s cgroup.Sample) uint64 { return s.Cache() - min(s.Mapped, s.Cache()) }
 
+// untested reports whether mapped data may not be used after all, and a burst can show that.
+func (m *Meter) untested(s cgroup.Sample) bool {
+	return !m.missed && m.cfg.Burst > 0 && front(s) <= m.cfg.Burst && (m.hidden(s) > 0 || m.doubtful(s))
+}
+
 // hidden is the mapped data that the bounces so far say nothing about, because none of it was evicted.
 func (m *Meter) hidden(s cgroup.Sample) uint64 {
 	if m.mapped || m.dug {
@@ -300,9 +312,10 @@ func (m *Meter) hidden(s cgroup.Sample) uint64 {
 	return worthTesting(float64(s.Mapped), s)
 }
 
-// doubtful reports whether mapped data counts as used only because some of it returned in the bounces so far, in a cgroup
-// that had data that is not used. Then more of that can be left: since Linux 7.2 the multi-generational LRU now and then
-// evicts mapped data in use before mapped data that is not. In tests, one burst was enough to find that.
+// doubtful reports whether mapped data counts as used only because some of it returned in the bounces so far, while the
+// cache as a whole has shrunk. Then there was data that is not used, as a rule, and more of that can be left: since Linux
+// 7.2 the multi-generational LRU now and then evicts mapped data in use before mapped data that is not. In tests, one
+// burst was enough to find that.
 func (m *Meter) doubtful(s cgroup.Sample) bool {
 	lost := float64(m.had) - float64(s.Cache())
 	return !m.tried && worthTesting(float64(s.Mapped), s) > 0 && worthTesting(lost, s) > 0
@@ -475,7 +488,7 @@ func (m *Meter) progressed(share float64, piled bool) {
 	}
 	if m.digging {
 		m.bounces = float64(m.cfg.Confirm - 1) // the next bounce means the same, so dig again without waiting for more
-		m.agreed = m.bounces
+		m.agreed, m.refuted = m.bounces, true
 	}
 }
 
@@ -483,11 +496,10 @@ func (m *Meter) progressed(share float64, piled bool) {
 func (m *Meter) next(s cgroup.Sample) {
 	last := m.status.Rounds >= m.cfg.MaxRounds
 	confirmed := m.bounces >= float64(m.cfg.Confirm) || m.agreed >= float64(m.cfg.Confirm) && m.asSmall(s)
-	untested := !m.missed && (m.hidden(s) > 0 || m.doubtful(s))
 	switch settled := confirmed && m.atRest(s) || s.Cache() < minCache; {
 	case m.unfinished(s):
 		m.unsettled(s)
-	case settled && !last && untested && m.cfg.Burst > 0 && front(s) <= m.cfg.Burst:
+	case settled && !last && m.untested(s):
 		m.dig(s)
 	case settled:
 		m.finish(Settled, s)
@@ -518,9 +530,19 @@ func (m *Meter) atRest(s cgroup.Sample) bool {
 
 // unsettled ends a measurement whose last rounds do not agree, or that stalls got in the way of. What those rounds have
 // taken may be in use and only slow to come back, so the need is the most that the cache held of late.
+//
+// But if the rounds had agreed on a result before a burst out of doubt, that stands, unless the burst has refuted it. Then
+// it is still a high estimate.
 func (m *Meter) unsettled(s cgroup.Sample) {
 	m.finish(Unsettled, s)
-	m.status.Cache = max(m.status.Cache, m.uncut, slices.Max(m.held[max(0, len(m.held)-recentRounds):]))
+	switch {
+	case m.sure.Phase != Settled:
+		m.status.Cache = max(m.status.Cache, m.uncut, slices.Max(m.held[max(0, len(m.held)-recentRounds):]))
+	case m.refuted:
+		m.status.Cache = max(m.status.Cache, m.sure.Cache)
+	default:
+		m.status.Phase, m.status.Cache, m.status.Slack, m.status.Burst = Settled, m.sure.Cache, m.sure.Slack, m.sure.Burst
+	}
 }
 
 func (m *Meter) finish(p Phase, s cgroup.Sample) {

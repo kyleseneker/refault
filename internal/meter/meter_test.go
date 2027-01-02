@@ -218,6 +218,15 @@ func TestStep(t *testing.T) {
 			}
 		}
 	}
+	readInFront := func(k *sim, _ *Config) { // half of the cold data, the hot data, and the other half, which is mapped
+		k.victim = firstIn
+		for i, c := range k.chunks {
+			c.mapped, c.loaded = i%2 == 0, k.now.Add(time.Duration(i)*time.Microsecond)
+			if idle(c) {
+				c.mapped, c.loaded = i >= 200, k.now.Add(time.Duration(i-200)*time.Millisecond)
+			}
+		}
+	}
 	spread := func(k *sim) { // use of the data spreads over its period
 		for i, c := range k.chunks {
 			c.used = k.now.Add(-time.Duration(i%100) * c.period / 100)
@@ -365,18 +374,21 @@ func TestStep(t *testing.T) {
 		// As the multi-generational LRU does now and then since Linux 7.2.
 		{name: "cold data in front of hot data and behind it", sizes: map[time.Duration]int{s: 100, 0: 100}, setup: inFrontAndBehind,
 			want: Settled, lo: 100, hi: 110, returned: 150},
-		{name: "cold data read in front of hot data and mapped behind it", sizes: map[time.Duration]int{s: 100, 0: 200},
-			setup: func(k *sim, _ *Config) {
-				k.victim = firstIn
-				for i, c := range k.chunks { // half of the cold data, the hot data, and the other half
-					c.mapped, c.loaded = i%2 == 0, k.now.Add(time.Duration(i)*time.Microsecond)
-					if idle(c) {
-						c.mapped, c.loaded = i >= 200, k.now.Add(time.Duration(i-200)*time.Millisecond)
-					}
-				}
-			},
+		{name: "cold data read in front of hot data and mapped behind it", sizes: map[time.Duration]int{s: 100, 0: 200}, setup: readInFront,
 			want: Settled, lo: 100, hi: 100, returned: 250},
-		{name: "the same, and other jobs cut the burst short", sizes: map[time.Duration]int{s: 100, 0: 100},
+		{name: "the same, and no round left for a burst", sizes: map[time.Duration]int{s: 100, 0: 200},
+			setup: func(k *sim, c *Config) { readInFront(k, c); c.MaxRounds = 5 },
+			want:  Settled, lo: 199, hi: 199, returned: 90},
+		{name: "the same, and no round left after the burst", sizes: map[time.Duration]int{s: 100, 0: 200},
+			setup: func(k *sim, c *Config) { readInFront(k, c); c.MaxRounds = 6 },
+			want:  Unsettled, lo: 199, hi: 199, returned: 200},
+		{name: "a burst that other jobs keep from coming back, after the rounds have agreed", sizes: map[time.Duration]int{s: 100, 0: 200},
+			setup: func(k *sim, c *Config) {
+				mapped(func(*chunk) bool { return true })(k, c)
+				k.busyFrom, k.busy = 661*s, time.Hour
+			},
+			want: Settled, lo: 100, hi: 100, returned: 100},
+		{name: "cold data in front of hot data and behind it, and other jobs cut the burst short", sizes: map[time.Duration]int{s: 100, 0: 100},
 			setup: func(k *sim, c *Config) { inFrontAndBehind(k, c); k.busyFrom, k.busy = 435*s, 2*s },
 			want:  Settled, lo: 100, hi: 110, returned: 150},
 		{name: "the same, and more hot data than the burst", sizes: map[time.Duration]int{s: 100, 0: 100},
