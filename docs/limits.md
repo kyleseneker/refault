@@ -27,6 +27,13 @@
   `-burst 1073741824` (1 GiB) it came out at 556 without slack in two runs of two, and read back 1,500 MiB instead of
   250. With the classic LRU it came out at 556 with the default. This was measured with a horizon of 2.5 seconds. refault
   suggests a larger burst in such a case.
+- Since Linux 7.2, the multi-generational LRU now and then evicts mapped files in use before unused ones, which then
+  count as used too. refault tests for that with a burst. Without it, two processes that use 50 MiB of files each came
+  out at 116 to 133 in 12 of 156 runs on Linux 7.3 and 7.4, and once at 200, with no slack to show for it. This can still
+  happen if the files that are not mapped exceed `-burst`, or if refault has found no unused files before.
+- On Linux 7.1 and 7.2, which kernel.org no longer supports, refault takes data in use for slack with the
+  multi-generational LRU. The same two processes were reported with 10 to 100 MiB of slack where there is none in 36 of
+  64 runs. The kernel seems not to count all that it reads back there. Linux 7.0, 7.3 and 7.4 do not have this.
 - On Linux 6.1 with the multi-generational LRU, which is not its default, refault takes data in use for slack and now
   and then comes out far too high. In three runs of three, two processes that use 50 MiB of files each were reported
   with 45 to 77 MiB of slack where there is none, and in one of them 47 too high. This does not happen with the classic

@@ -23,6 +23,11 @@ back. As long as tasks wait for it, refault waits too, for five horizons at most
 back yet after such a burst, so for all that is not mapped the figure from the rounds before stands. If the burst would
 be too large, the untested part is reported as slack.
 
+Since Linux 7.2, the multi-generational LRU now and then evicts mapped files in use before unused ones. So if a
+container had unused files, mapped or not, refault makes one such burst even if the rounds did reach mapped files that
+are used. If that one would be too large, no slack shows it ([limits](limits.md)). With `-burst 0` refault makes no
+burst at all.
+
 A round that may be the last waits like that too, burst or not. The kernel can evict more than it is asked for, and the
 cache at the end of the last round is the result.
 
