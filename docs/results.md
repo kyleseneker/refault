@@ -49,13 +49,18 @@ disk, PostgreSQL was slower at 1,650.
 
 ## Where refault has been tested
 
-refault has been tested with synthetic workloads on Linux 6.15 (arm64) with the multi-generational LRU and on 7.0
-(x86) with that and with the classic LRU, with the three applications above on 6.15, and on a one-node
-[kind](https://kind.sigs.k8s.io) cluster (Kubernetes 1.37, containerd), where the agent ran with its default settings.
-There, six pods that read, map or hold data, one of them with a file in memory, came out within 2 MiB of the cache they
-use. One with too low a limit was reported as `constrained`. One that uses 150 MiB and streams 4 MiB/s of new data came
-out at 409, with 225 of it as slack. Pods that write in bursts were last tested in a cluster before that was fixed. For
-what can still come out wrong, see [Limits](limits.md). On a machine with swap (7.0), measuring a container with 150 MiB
-of unused heap put nothing in swap. CI installs the chart in a one-node [k3s](https://k3s.io) cluster on 7.0 (x86),
-where AppArmor confines the agent. SELinux was tested only outside a cluster, in a Podman container confined like the
-agent. It has not run in production.
+refault has been tested with synthetic workloads on Linux 6.15 (arm64) with the multi-generational LRU and on 7.0 (x86)
+with that and with the classic LRU. CI repeats them on every longterm and stable series that
+[kernel.org](https://kernel.org/category/releases.html) supports (x86), in a virtual machine that is otherwise always
+the same, so that a difference is due to the kernel. 6.1 and 6.6 are tested with the classic LRU only, because refault
+can be wrong on them with the other. Distributions change their kernels. Amazon Linux 2023's 6.1, 6.12 and 6.18 and
+AlmaLinux 9's 5.14 were measured once, on 1 January 2027, and came out right.
+
+It has also been tested with the three applications above on 6.15, and on a one-node [kind](https://kind.sigs.k8s.io)
+cluster (Kubernetes 1.37, containerd), where the agent ran with its default settings. There, six pods that read, map or
+hold data, one of them with a file in memory, came out within 2 MiB of the cache they use. One with too low a limit was
+reported as `constrained`. One that uses 150 MiB and streams 4 MiB/s of new data came out at 409, with 225 of it as
+slack. Pods that write in bursts were last tested in a cluster before that was fixed. For what can still come out wrong,
+see [Limits](limits.md). On a machine with swap (7.0), measuring a container with 150 MiB of unused heap put nothing in
+swap. CI installs the chart in a one-node [k3s](https://k3s.io) cluster on 7.0 (x86), where AppArmor confines the agent.
+SELinux was tested only outside a cluster, in a Podman container confined like the agent. It has not run in production.

@@ -27,6 +27,15 @@
   `-burst 1073741824` (1 GiB) it came out at 556 without slack in two runs of two, and read back 1,500 MiB instead of
   250. With the classic LRU it came out at 556 with the default. This was measured with a horizon of 2.5 seconds. refault
   suggests a larger burst in such a case.
+- On Linux 6.1 with the multi-generational LRU, which is not its default, refault takes data in use for slack and now
+  and then comes out far too high. In three runs of three, two processes that use 50 MiB of files each were reported
+  with 45 to 77 MiB of slack where there is none, and in one of them 47 too high. On 6.6 with that LRU, a container that
+  streams new data may end `unsettled` and some 25 MiB too high. Both are fine with the classic LRU. Which one a node
+  uses is in `/sys/kernel/mm/lru_gen/enabled`: 0x0000 is the classic one.
+- A container that uses each page of its files only every few horizons can come out somewhat low. One that reads 100 MiB
+  a page at a time in random order, each page every three horizons on average, came out at 91 to 98 with the classic LRU
+  and at 87 to 106 with the multi-generational one. That was with Linux's default read-ahead of 128 KiB. With 4 MiB it
+  came out at 94 to 99.
 - Shared memory that no process has mapped, such as a file in a memory-backed volume, can hide cold mapped files. A
   container's own counters do not tell it from mapped shared memory, so refault looks in the kernel's list of all
   pages. That takes about 5 ms per GiB of the node's memory in each round. A container with a 200 MiB file in memory

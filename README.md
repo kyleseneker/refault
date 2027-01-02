@@ -20,15 +20,15 @@ the same 100 MiB of cache on top of their heap, in MiB:
 Under a steady load, refault's figure plus 15% also worked as the memory limit of PostgreSQL, Prometheus and Redis. See
 [all results](docs/results.md).
 
-> **Status:** early. It has been tested on Linux 6.15 and 7.0, on Arm and x86, but not in production. Read the
+> **Status:** early. It has been tested on Linux 6.1 to 7.4 on x86 and 6.15 on Arm, but not in production. Read the
 > [limits](docs/limits.md) before you rely on a figure.
 
 ## Install
 
 The nodes need cgroup v2 with `memory.reclaim`, and pressure accounting. `memory.reclaim` came with Linux 5.19. RHEL 9.2
-has it in its 5.14 too, but Ubuntu 22.04 does not in its 5.15. No measurement on a kernel before 6.15 has been tested.
-Nodes with swap need Linux 6.11. Some distributions, such as CentOS Stream 9 and 10, have pressure accounting off unless
-the kernel boots with `psi=1`.
+has it in its 5.14 too, but Ubuntu 22.04 does not in its 5.15. Nodes with swap need Linux 6.11. Some distributions, such
+as CentOS Stream 9 and 10, have pressure accounting off unless the kernel boots with `psi=1`. CI measures workloads of
+known need on every longterm and stable series that [kernel.org](https://kernel.org/category/releases.html) supports.
 
 ```console
 $ helm install refault oci://ghcr.io/kyleseneker/charts/refault --namespace refault --create-namespace
