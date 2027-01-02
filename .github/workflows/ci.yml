@@ -39,6 +39,7 @@ jobs:
       - run: make test
       - run: make vuln
       - run: make lint-files
+      - run: make test-chart
 
   kernel:
     name: kernel (${{ matrix.lru }} LRU)

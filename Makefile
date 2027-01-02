@@ -20,8 +20,10 @@ WRITABLE_CGROUP = $(if $(findstring podman,$(shell $(CONTAINER) --version)),--sy
 GOVULNCHECK_VERSION := v1.11.0
 # renovate: datasource=go depName=github.com/rhysd/actionlint
 ACTIONLINT_VERSION := v1.7.12
+# renovate: datasource=github-releases depName=helm-unittest/helm-unittest
+HELM_UNITTEST_VERSION := v1.3.0
 
-.PHONY: help build test cover lint lint-files vuln check test-kernel test-vm image chart clean
+.PHONY: help build test cover lint lint-files test-chart vuln check test-kernel test-vm image chart clean
 
 help: ## Show targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
@@ -44,6 +46,13 @@ lint-files: ## Lint the workflows, scripts and chart
 	go run github.com/rhysd/actionlint/cmd/actionlint@$(ACTIONLINT_VERSION)
 	shellcheck .github/*.sh
 	helm lint --strict charts/refault --set podMonitor.enabled=true
+
+# The plugin has a folder of its own for each version, apart from the user's own plugins.
+test-chart: export HELM_PLUGINS := $(CURDIR)/bin/helm-plugins/$(HELM_UNITTEST_VERSION)
+test-chart: ## Test the Helm chart's templates and settings
+	helm plugin list | grep -q '^unittest' || helm plugin install https://github.com/helm-unittest/helm-unittest.git \
+		--version $(HELM_UNITTEST_VERSION) $$(helm version --short | grep -q '^v4' && echo --verify=false)
+	helm unittest --strict charts/refault
 
 vuln: ## Look for known vulnerabilities in what refault uses
 	go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...

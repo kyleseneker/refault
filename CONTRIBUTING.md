@@ -14,6 +14,8 @@ or Podman. `make help` lists all targets.
   that [kernel.org](https://kernel.org/category/releases.html) supports.
 - `make lint-files` lints the workflows, scripts and Helm chart. It needs [shellcheck](https://www.shellcheck.net) and
   Helm.
+- `make test-chart` tests the Helm chart. A new setting also goes into `charts/refault/values.schema.json`, which refuses
+  the ones it does not know.
 - `make vuln` looks for known vulnerabilities in what refault uses.
 
 Tests are table-driven where there is more than one case, and sit next to the file they test. A change to the

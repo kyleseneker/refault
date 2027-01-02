@@ -1,0 +1,22 @@
+suite: podmonitor
+templates: [podmonitor.yaml, daemonset.yaml]
+tests:
+  - it: has the usual annotations and no PodMonitor by default
+    asserts:
+      - hasDocuments: {count: 0}
+        template: podmonitor.yaml
+      - equal:
+          path: spec.template.metadata.annotations
+          value: {prometheus.io/scrape: "true", prometheus.io/port: "9743"}
+        template: daemonset.yaml
+  - it: has a PodMonitor in place of the annotations, so that nothing is scraped twice
+    set: {podMonitor: {enabled: true, interval: 30s, labels: {release: prometheus}}}
+    asserts:
+      - equal:
+          path: spec.podMetricsEndpoints
+          value: [{port: metrics, honorLabels: true, interval: 30s}]
+        template: podmonitor.yaml
+      - isSubset: {path: metadata.labels, content: {release: prometheus}}
+        template: podmonitor.yaml
+      - notExists: {path: 'spec.template.metadata.annotations["prometheus.io/scrape"]'}
+        template: daemonset.yaml

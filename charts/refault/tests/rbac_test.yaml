@@ -1,0 +1,28 @@
+suite: rbac
+templates: [rbac.yaml, daemonset.yaml]
+tests:
+  - it: may only look at pods
+    template: rbac.yaml
+    documentSelector: {path: kind, value: ClusterRole}
+    asserts:
+      - equal:
+          path: rules
+          value: [{apiGroups: [""], resources: [pods], verbs: [list, watch]}]
+  - it: binds and runs as the account it creates
+    release: {name: refault}
+    asserts:
+      - equal: {path: "subjects[0].name", value: refault}
+        template: rbac.yaml
+        documentSelector: {path: kind, value: ClusterRoleBinding}
+      - equal: {path: spec.template.spec.serviceAccountName, value: refault}
+        template: daemonset.yaml
+  - it: binds and runs as an account that exists already
+    set: {serviceAccount: {create: false, name: mine}}
+    asserts:
+      - hasDocuments: {count: 2}
+        template: rbac.yaml
+      - equal: {path: "subjects[0].name", value: mine}
+        template: rbac.yaml
+        documentSelector: {path: kind, value: ClusterRoleBinding}
+      - equal: {path: spec.template.spec.serviceAccountName, value: mine}
+        template: daemonset.yaml
