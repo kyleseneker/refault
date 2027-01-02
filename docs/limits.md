@@ -29,9 +29,10 @@
   suggests a larger burst in such a case.
 - On Linux 6.1 with the multi-generational LRU, which is not its default, refault takes data in use for slack and now
   and then comes out far too high. In three runs of three, two processes that use 50 MiB of files each were reported
-  with 45 to 77 MiB of slack where there is none, and in one of them 47 too high. On 6.6 with that LRU, a container that
-  streams new data may end `unsettled` and some 25 MiB too high. Both are fine with the classic LRU. Which one a node
-  uses is in `/sys/kernel/mm/lru_gen/enabled`: 0x0000 is the classic one.
+  with 45 to 77 MiB of slack where there is none, and in one of them 47 too high. On 6.6 with that LRU, and on Ubuntu
+  24.04's 6.8, where it is the default, a container that streams new data may end `unsettled`, and came out some 25 MiB
+  too high with 100 in use. All three are fine with the classic LRU. Which one a node uses is in
+  `/sys/kernel/mm/lru_gen/enabled`: 0x0000 is the classic one.
 - A container that uses each page of its files only every few horizons can come out somewhat low. One that reads 100 MiB
   a page at a time in random order, each page every three horizons on average, came out at 91 to 98 with the classic LRU
   and at 87 to 106 with the multi-generational one. That was with Linux's default read-ahead of 128 KiB. With 4 MiB it
