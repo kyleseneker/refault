@@ -48,7 +48,7 @@ manifest does so itself.
 
 [values.yaml](charts/refault/values.yaml) lists the settings. The agent runs on every Linux node that has no taints, and
 on others if you set `tolerations`. It is root but without capabilities, and writes only to `memory.reclaim`.
-[SECURITY.md](SECURITY.md) says what it may do.
+[SECURITY.md](SECURITY.md) says what it may do, and how to verify a release.
 
 ## Measure pods
 

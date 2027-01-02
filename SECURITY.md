@@ -16,3 +16,24 @@ privileges, and its root file system is read-only.
 - Its service account can list and watch all pods of the cluster.
 - `/metrics`, `/healthz` and `/readyz` are open to whoever reaches the pod. The metrics name the measured pods and their
   memory.
+
+## Verify a release
+
+The release workflow signs the image, the chart and the checksums of the files with
+[cosign](https://docs.sigstore.dev/cosign/), in every release after v0.1.1. For `VERSION` without the `v`, this verifies
+all three:
+
+```sh
+identity="https://github.com/kyleseneker/refault/.github/workflows/release.yml@refs/tags/v$VERSION"
+issuer=https://token.actions.githubusercontent.com
+for image in "refault:v$VERSION" "charts/refault:$VERSION"; do
+  cosign verify "ghcr.io/kyleseneker/$image" --certificate-identity "$identity" --certificate-oidc-issuer "$issuer"
+done
+gh release download "v$VERSION" --repo kyleseneker/refault
+cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json \
+  --certificate-identity "$identity" --certificate-oidc-issuer "$issuer"
+sha256sum --check checksums.txt
+```
+
+`docker buildx imagetools inspect "ghcr.io/kyleseneker/refault:v$VERSION" --format '{{ json .SBOM }}'` lists what is in
+the image.
