@@ -1,4 +1,4 @@
-# Pushing a tag such as v0.1.0 tests that commit, publishes the image and the chart, and drafts a GitHub release. See .goreleaser.yaml.
+# Pushing a tag such as v0.1.0 tests that commit, publishes and signs the image and the chart, and drafts a GitHub release. See .goreleaser.yaml.
 # The cluster job of ci.yml tries the same on every pull request, without publishing.
 name: release
 
@@ -24,6 +24,7 @@ jobs:
     permissions:
       contents: write
       packages: write
+      id-token: write # cosign signs as this workflow
     env:
       GITHUB_TOKEN: ${{ github.token }}
     steps:
@@ -39,16 +40,28 @@ jobs:
           check-latest: true
       - run: docker buildx create --use
       - run: echo "$GITHUB_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           version: ${{ env.GORELEASER_VERSION }}
           args: release --clean
-      - name: Publish the chart
+      - name: Publish and sign the chart
         run: |
           echo "$GITHUB_TOKEN" | helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          helm push bin/refault-*.tgz oci://ghcr.io/kyleseneker/charts
-      - name: Check that both can be pulled
+          pushed=$(helm push bin/refault-*.tgz oci://ghcr.io/kyleseneker/charts 2>&1) || { echo "$pushed"; exit 1; }
+          echo "$pushed"
+          digest=$(echo "$pushed" | awk '/^Digest:/ {print $2}')
+          test -n "$digest"
+          cosign sign --yes "ghcr.io/kyleseneker/charts/refault@$digest"
+      - name: Check that both can be pulled and verified
         run: |
+          identity="https://github.com/kyleseneker/refault/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME"
+          issuer=https://token.actions.githubusercontent.com
+          for image in "refault:$GITHUB_REF_NAME" "charts/refault:${GITHUB_REF_NAME#v}"; do
+            cosign verify "ghcr.io/kyleseneker/$image" --certificate-identity "$identity" --certificate-oidc-issuer "$issuer"
+          done
+          cosign verify-blob dist/checksums.txt --bundle dist/checksums.txt.sigstore.json \
+            --certificate-identity "$identity" --certificate-oidc-issuer "$issuer"
           test "$(docker run --rm "ghcr.io/kyleseneker/refault:$GITHUB_REF_NAME" version)" = "$GITHUB_REF_NAME"
           helm template oci://ghcr.io/kyleseneker/charts/refault --version "${GITHUB_REF_NAME#v}" |
             grep -F "image: ghcr.io/kyleseneker/refault:$GITHUB_REF_NAME"

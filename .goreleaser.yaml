@@ -23,6 +23,16 @@ dockers_v2:
       org.opencontainers.image.source: https://github.com/kyleseneker/refault
       org.opencontainers.image.version: "{{ .Version }}"
 
+docker_signs:
+  - cmd: cosign
+    args: ["sign", "--yes", "${artifact}@${digest}"]
+
+signs:
+  - cmd: cosign
+    artifacts: checksum
+    signature: "${artifact}.sigstore.json"
+    args: ["sign-blob", "--bundle=${signature}", "--yes", "${artifact}"]
+
 # Without the version, so that a link to the latest release stays the same.
 archives:
   - name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}"
