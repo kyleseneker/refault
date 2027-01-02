@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-  workflow_call: # every night, by nightly.yml
+  workflow_call: # by nightly.yml and release.yml
   workflow_dispatch:
     inputs:
       kernels:
@@ -12,6 +12,7 @@ on:
         required: false
         default: ""
 
+# A new push to a pull request cancels its outdated run. Every other run has a group of its own, so that it finishes.
 concurrency:
   group: kernel-matrix-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
@@ -93,7 +94,7 @@ jobs:
 
   # The virtual machine is the same each time, so that a figure that differs is due to the kernel.
   kernel-matrix:
-    name: ${{ matrix.kernel }} (${{ matrix.lru }} LRU)
+    name: kernel (${{ matrix.kernel }}, ${{ matrix.lru }} LRU)
     needs: kernels
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -118,13 +119,35 @@ jobs:
           KERNEL: ${{ matrix.kernel }}
           LRU: ${{ matrix.lru }}
 
+  # GitHub's own kernel, where the tests run in a container without privileges, and which has swap.
+  kernel-container:
+    name: kernel (GitHub's, in a container)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - name: Describe the machine
+        run: |
+          uname -srm
+          docker version --format 'docker {{.Server.Version}}'
+          nproc
+          free -m
+          echo "mglru: $(cat /sys/kernel/mm/lru_gen/enabled 2>/dev/null || echo none)"
+      - run: make test-kernel CONTAINER=docker
+
   # One check for branch protection to require: the matrix's job names change with kernel.org's series.
   all-kernels:
     name: all kernels
     if: always()
-    needs: [kernels, kernel-matrix]
+    needs: [kernels, kernel-matrix, kernel-container]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Check that every kernel passed
-        run: test "${{ needs.kernels.result }}" = success && test "${{ needs.kernel-matrix.result }}" = success
+        run: test "${{ join(needs.*.result, ' ') }}" = "success success success"

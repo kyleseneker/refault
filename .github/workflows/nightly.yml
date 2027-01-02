@@ -15,3 +15,5 @@ jobs:
     uses: ./.github/workflows/ci.yml
   kernel-matrix:
     uses: ./.github/workflows/kernel-matrix.yml
+  kubernetes-matrix:
+    uses: ./.github/workflows/kubernetes-matrix.yml

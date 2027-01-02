@@ -22,7 +22,7 @@
     {
       "description": "The Prometheus Operator in the cluster test, with the checksum of its manifest",
       "customType": "regex",
-      "managerFilePatterns": [".github/workflows/ci.yml"],
+      "managerFilePatterns": [".github/workflows/kubernetes-matrix.yml"],
       "matchStrings": ["cluster-test\\.sh \"\\$K3S_VERSION\"\\s+(?<currentValue>v\\S+) (?<currentDigest>[a-f0-9]{64})"],
       "depNameTemplate": "prometheus-operator/prometheus-operator",
       "datasourceTemplate": "github-release-attachments"
