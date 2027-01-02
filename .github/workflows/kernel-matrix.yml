@@ -83,7 +83,7 @@ jobs:
               version = w if w.count(".") >= 2 else newest(w, index)
               include.append({"kernel": version, "lru": "classic"})
               # refault can be wrong with this LRU on older ones: see docs/limits.md.
-              if tuple(map(int, version.split(".")[:2])) >= (6, 12):
+              if tuple(map(int, version.split(".")[:2])) >= (6, 6):
                   include.append({"kernel": version, "lru": "multi-generational"})
 
           print(*include, sep="\n")
