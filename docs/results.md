@@ -54,7 +54,8 @@ with that and with the classic LRU. CI repeats them on every longterm and stable
 [kernel.org](https://kernel.org/category/releases.html) supports (x86), in a virtual machine that is otherwise always
 the same, so that a difference is due to the kernel. 6.1 and 6.6 are tested with the classic LRU only, because refault
 can be wrong on them with the other. Distributions change their kernels. Amazon Linux 2023's 6.1, 6.12 and 6.18 and
-AlmaLinux 9's 5.14 were measured once, on 1 January 2027, and came out right.
+AlmaLinux 9's 5.14 were measured once, on 1 January 2027, and came out right. So did Ubuntu 24.04's 6.8 with the classic
+LRU. With the multi-generational one, its default, containers that stream new data came out [too high](limits.md).
 
 It has also been tested with the three applications above on 6.15, and on a one-node [kind](https://kind.sigs.k8s.io)
 cluster (Kubernetes 1.37, containerd), where the agent ran with its default settings. There, six pods that read, map or
