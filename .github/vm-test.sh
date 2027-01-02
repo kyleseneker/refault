@@ -39,4 +39,4 @@ echo 6G > $cgroup/test/memory.max
 echo $$ > $cgroup/test/cgroup.procs
 # shellcheck disable=SC2016 # for the inner shell
 exec unshare --cgroup --mount sh -c 'umount -l /sys/fs/cgroup && mount -t cgroup2 cgroup2 /sys/fs/cgroup &&
-	REFAULT_KERNEL=1 TMPDIR=/mnt exec "$1" -test.v -test.parallel 8' - "$binary"
+	REFAULT_KERNEL=1 TMPDIR=/mnt exec "$1" -test.v -test.parallel 8 -test.count=12 -test.run="TestMeasuredNeed/two_processes$"' - "$binary"

@@ -468,6 +468,7 @@ func TestMeasuredNeed(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			cfg.Trace = func(f string, a ...any) { fmt.Printf("TRACE "+strings.ReplaceAll(tt.name, " ", "_")+" "+f+"\n", a...) }
 			before, began := read(t, g), time.Now()
 			got, err := meter.Run(t.Context(), g, cfg, tick, func(_ cgroup.Sample, s meter.Status) {
 				if tt.later && s.Rounds == 2 {

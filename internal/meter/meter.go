@@ -31,6 +31,7 @@ type Config struct {
 	StallBudget float64
 	// Burst is the most hot cache, in bytes, that a round may evict at once to reach what the kernel evicts last.
 	Burst uint64
+	Trace func(format string, args ...any) // only for this probe
 }
 
 // DefaultConfig measures memory unused for a minute.
@@ -413,6 +414,12 @@ func (m *Meter) judge(s cgroup.Sample) {
 		m.progressed(share, shrunk <= m.piled && m.asSmall(s))
 	}
 	m.pile(s, added)
+	if m.cfg.Trace != nil {
+		const mib = 1 << 20
+		m.cfg.Trace("round %d: cache %.0f -> %d, asked %d, evicted %.0f, returned %.0f, new %.0f, share %.2f kept %v behind %v untested %v digging %v; bounces %.1f agreed %.1f piled %.0f step %.2f ahead %.0f added %.0f mapped %.0f -> %.0f dug %v missed %v hidden %.0f",
+			m.status.Rounds, float64(m.round.Cache())/mib, s.Cache()/mib, m.asked/mib, evicted/mib, returned/mib, added/mib, share,
+			kept, m.behind, untested, m.digging, m.bounces, m.agreed, m.piled/mib, m.step, m.ahead/mib, m.added/mib, float64(m.round.Mapped)/mib, float64(s.Mapped)/mib, m.dug, m.missed, float64(m.hidden(s))/mib)
+	}
 	m.slowed(s, evicted > 2*float64(m.asked))
 	m.next(s)
 }
