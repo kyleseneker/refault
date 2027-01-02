@@ -404,10 +404,11 @@ func TestMeasuredNeed(t *testing.T) {
 			change: func(w *Workload) { *w = Workload{Heap: 25, Hot: 25, Warm: 25, Cold: 100} },
 			beside: &Workload{Heap: 25, Hot: 25, Warm: 25, Cold: 100, HotMapped: true, ColdMapped: true}, want: meter.Settled, lo: 98, hi: 120},
 		// So slow that five horizons bring back most of what a burst evicts, but not all. The rest may not pass for cold. One
-		// round has to do before the burst, because more of them often reach mapped files, and then none is needed.
+		// round has to do before the burst, because more of them often reach mapped files, and then none is needed. The burst
+		// can miss those too. Then they are slack.
 		{name: "two processes, very slow disk", alone: true, disk: "rbps=5242880", budget: meter.DefaultConfig().StallBudget, settle: 1,
 			change: func(w *Workload) { *w = Workload{Heap: 25, Hot: 15, Warm: 15} },
-			beside: &Workload{Heap: 25, Hot: 110, Warm: 110, HotMapped: true}, want: meter.Settled, either: true, lo: 240, hi: 260},
+			beside: &Workload{Heap: 25, Hot: 110, Warm: 110, HotMapped: true}, want: meter.Settled, either: true, lo: 240, hi: 260, slack: true},
 		// A round leaves less than what is too small to matter, and the disk takes more than six horizons to bring the rest back.
 		{name: "small, very slow disk", disk: "rbps=65536", budget: meter.DefaultConfig().StallBudget,
 			change: func(w *Workload) { *w = Workload{Heap: 20, Hot: 5} }, want: meter.Settled, either: true, lo: 4, hi: 6},
