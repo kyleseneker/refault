@@ -7,6 +7,10 @@ CONTAINER ?= $(shell command -v docker || command -v podman)
 IMAGE ?= refault:dev
 # The platform of the nodes, such as linux/amd64
 PLATFORM ?= linux/$(shell go env GOARCH)
+# What test-vm boots: a build from kernel.ubuntu.com/mainline such as v6.12.124, or this machine's kernel when empty
+KERNEL ?=
+# classic, multi-generational, or what the kernel starts with
+LRU ?= default
 # Any Linux image with a shell will do. The test binary is static.
 TEST_IMAGE ?= docker.io/library/alpine:3
 # What lets a container without privileges change its own cgroup. Docker has it from version 28, and not when rootless.
@@ -17,7 +21,7 @@ GOVULNCHECK_VERSION := v1.11.0
 # renovate: datasource=go depName=github.com/rhysd/actionlint
 ACTIONLINT_VERSION := v1.7.12
 
-.PHONY: help build test cover lint lint-files vuln check test-kernel image chart clean
+.PHONY: help build test cover lint lint-files vuln check test-kernel test-vm image chart clean
 
 help: ## Show targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
@@ -50,6 +54,12 @@ test-kernel: ## Measure workloads of known need on the kernel that runs your con
 	CGO_ENABLED=0 GOOS=linux go test -c -o bin/knownneed.test ./internal/knownneed
 	$(CONTAINER) run --rm -i --network none --memory 6g $(WRITABLE_CGROUP) -e REFAULT_KERNEL=1 -e TMPDIR=/work -v /work \
 		$(TEST_IMAGE) sh -c 'cat > /root/t && chmod +x /root/t && exec /root/t -test.v -test.parallel 8' < bin/knownneed.test
+
+# A standard PC and psi=1, which the kernels of Enterprise Linux need.
+test-vm: ## Measure them on KERNEL in a virtual machine (x86 Linux, root, virtme-ng)
+	CGO_ENABLED=0 go test -c -o bin/knownneed.test ./internal/knownneed
+	sudo env "PATH=$$PATH" vng -r $(KERNEL) --disable-microvm --append psi=1 --user root --cpus 4 --memory 12G \
+		-- "$(CURDIR)/.github/vm-test.sh $(CURDIR)/bin/knownneed.test $(LRU)"
 
 image: ## Build the container image
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(notdir $(PLATFORM)) go build -trimpath -ldflags "$(LDFLAGS)" -o bin/$(PLATFORM)/refault ./cmd/refault

@@ -9,6 +9,9 @@ or Podman. `make help` lists all targets.
 - `make check` lints and requires that the unit tests cover every statement.
 - `make test-kernel` measures workloads of known need on the kernel that runs your containers. Run it if you change how
   refault measures. CI does so with both of the kernel's LRUs.
+- `make test-vm KERNEL=v6.12.124 LRU=classic` does the same on another kernel, in a virtual machine. It needs Linux on
+  x86, root, QEMU and [virtme-ng](https://github.com/arighi/virtme-ng). CI does so on every longterm and stable series
+  that [kernel.org](https://kernel.org/category/releases.html) supports.
 - `make lint-files` lints the workflows, scripts and Helm chart. It needs [shellcheck](https://www.shellcheck.net) and
   Helm.
 - `make vuln` looks for known vulnerabilities in what refault uses.

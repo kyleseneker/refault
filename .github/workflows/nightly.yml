@@ -13,3 +13,5 @@ permissions:
 jobs:
   ci:
     uses: ./.github/workflows/ci.yml
+  kernel-matrix:
+    uses: ./.github/workflows/kernel-matrix.yml
